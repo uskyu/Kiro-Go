@@ -106,6 +106,8 @@
                 data-i18n="tabs.accounts"></span></button>
             <button type="button" class="tab" data-tab="settings"><i class="fa-solid fa-sliders tab-icon"></i><span
                 data-i18n="tabs.settings"></span></button>
+            <button type="button" class="tab" data-tab="cooling"><i class="fa-solid fa-hourglass-half tab-icon"></i><span
+                data-i18n="tabs.cooling"></span></button>
             <button type="button" class="tab" data-tab="api"><i class="fa-solid fa-plug tab-icon"></i><span
                 data-i18n="tabs.api"></span></button>
             <button type="button" class="tab" data-tab="logs"><i class="fa-solid fa-list tab-icon"></i><span
@@ -415,6 +417,187 @@
         <div class="card">
           <div class="card-header"><span class="card-title" data-i18n="settings.statistics"></span></div>
           <button class="btn btn-danger" id="resetStatsBtn" data-i18n="settings.resetStats"></button>
+        </div>
+      </div>
+
+      <!-- Cooling & billing tab -->
+      <div id="tabCooling" class="tab-content hidden">
+        <!-- Cooldown durations -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title" data-i18n="cooldowns.settingsTitle"></span>
+          </div>
+          <p class="muted-text text-sm" data-i18n="cooldowns.settingsHint"></p>
+          <div class="flex flex-wrap" style="gap: 1rem; margin-top: 1rem;">
+            <div class="form-group" style="flex: 1 1 12rem; margin-bottom: 0;">
+              <label for="cooldownRateLimit" data-i18n="cooldowns.rateLimit"></label>
+              <input type="number" id="cooldownRateLimit" min="0" max="10080" step="1" inputmode="numeric" />
+            </div>
+            <div class="form-group" style="flex: 1 1 12rem; margin-bottom: 0;">
+              <label for="cooldownErrorStreak" data-i18n="cooldowns.errorStreak"></label>
+              <input type="number" id="cooldownErrorStreak" min="0" max="10080" step="1" inputmode="numeric" />
+            </div>
+            <div class="form-group" style="flex: 1 1 12rem; margin-bottom: 0;">
+              <label for="cooldownAuthFailure" data-i18n="cooldowns.authFailure"></label>
+              <input type="number" id="cooldownAuthFailure" min="0" max="10080" step="1" inputmode="numeric" />
+            </div>
+            <div class="form-group" style="flex: 1 1 12rem; margin-bottom: 0;">
+              <label for="cooldownOverLimit" data-i18n="cooldowns.overLimit"></label>
+              <input type="number" id="cooldownOverLimit" min="0" max="10080" step="1" inputmode="numeric" />
+            </div>
+          </div>
+          <p id="cooldownValidation" class="danger-text text-sm hidden" role="alert" style="margin-top: 0.75rem;"></p>
+          <div class="flex flex-wrap items-center" style="gap: 0.5rem; margin-top: 1rem;">
+            <button class="btn btn-primary btn-sm" id="saveCooldownSettingsBtn" type="button">
+              <i class="fa-solid fa-floppy-disk"></i>
+              <span data-i18n="cooldowns.save"></span>
+            </button>
+            <button class="btn btn-secondary btn-sm" id="resetCooldownSettingsBtn" type="button">
+              <i class="fa-solid fa-rotate-left"></i>
+              <span data-i18n="cooldowns.restoreDefaults"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Active cooldowns -->
+        <div class="card">
+          <div class="card-header" style="flex-wrap: wrap;">
+            <div>
+              <span class="card-title" data-i18n="cooldowns.activeTitle"></span>
+              <p class="muted-text text-xs" data-i18n="cooldowns.activeHint" style="margin-top: 0.25rem;"></p>
+            </div>
+            <div class="card-actions">
+              <button class="btn btn-outline btn-sm" id="refreshCooldownsBtn" type="button">
+                <i class="fa-solid fa-rotate"></i>
+                <span data-i18n="cooldowns.refresh"></span>
+              </button>
+              <button class="btn btn-danger btn-sm" id="thawAllBtn" type="button" disabled>
+                <i class="fa-solid fa-fire-extinguisher"></i>
+                <span data-i18n="cooldowns.thawAll"></span>
+              </button>
+            </div>
+          </div>
+          <div id="cooldownList"></div>
+        </div>
+
+        <!-- Billing simulation -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title" data-i18n="billing.title"></span>
+          </div>
+          <p class="muted-text text-sm" data-i18n="billing.hint"></p>
+          <p id="billingLoadError" class="danger-text text-sm hidden" role="alert" style="margin-top: 0.5rem;"></p>
+
+          <div class="form-group" style="margin-top: 1rem;">
+            <label class="flex items-center gap-2">
+              <span class="switch"><input type="checkbox" id="billingEnabled" /><span class="slider"></span></span>
+              <span data-i18n="billing.enabled"></span>
+            </label>
+          </div>
+
+          <div class="form-group">
+            <div class="font-semibold" data-i18n="billing.forceTitle" style="margin-bottom: 0.5rem;"></div>
+            <div class="flex flex-wrap" style="gap: 1rem;">
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingForceInput" data-i18n="billing.forceInput"></label>
+                <input type="number" id="billingForceInput" min="0" step="1" inputmode="numeric" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingForceOutput" data-i18n="billing.forceOutput"></label>
+                <input type="number" id="billingForceOutput" min="0" step="1" inputmode="numeric" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingForceCacheRead" data-i18n="billing.forceCacheRead"></label>
+                <input type="number" id="billingForceCacheRead" min="0" step="1" inputmode="numeric" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingForceCacheCreation" data-i18n="billing.forceCacheCreation"></label>
+                <input type="number" id="billingForceCacheCreation" min="0" step="1" inputmode="numeric" />
+              </div>
+            </div>
+            <small data-i18n="billing.forceHint"></small>
+          </div>
+
+          <div class="form-group">
+            <div class="font-semibold" data-i18n="billing.randomTitle" style="margin-bottom: 0.5rem;"></div>
+            <label class="flex items-center gap-2" style="margin-bottom: 0.75rem;">
+              <span class="switch"><input type="checkbox" id="billingRandomMultiplier" /><span
+                  class="slider"></span></span>
+              <span data-i18n="billing.randomEnabled"></span>
+            </label>
+            <div id="billingRandomFields" class="flex flex-wrap" style="gap: 1rem;">
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingInputMin" data-i18n="billing.inputMin"></label>
+                <input type="number" id="billingInputMin" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingInputMax" data-i18n="billing.inputMax"></label>
+                <input type="number" id="billingInputMax" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingOutputMin" data-i18n="billing.outputMin"></label>
+                <input type="number" id="billingOutputMin" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingOutputMax" data-i18n="billing.outputMax"></label>
+                <input type="number" id="billingOutputMax" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+            </div>
+            <small data-i18n="billing.randomHint"></small>
+          </div>
+
+          <div class="form-group">
+            <div class="font-semibold" data-i18n="billing.fixedTitle" style="margin-bottom: 0.5rem;"></div>
+            <div class="flex flex-wrap" style="gap: 1rem;">
+              <div class="form-group" style="flex: 1 1 12rem; margin-bottom: 0;">
+                <label for="billingInputMultiplier" data-i18n="billing.inputMultiplier"></label>
+                <input type="number" id="billingInputMultiplier" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 12rem; margin-bottom: 0;">
+                <label for="billingOutputMultiplier" data-i18n="billing.outputMultiplier"></label>
+                <input type="number" id="billingOutputMultiplier" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+            </div>
+            <small data-i18n="billing.fixedHint"></small>
+          </div>
+
+          <div class="form-group">
+            <div class="font-semibold" data-i18n="billing.cacheTitle" style="margin-bottom: 0.5rem;"></div>
+            <div class="flex flex-wrap" style="gap: 1rem;">
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingCacheHitRatio" data-i18n="billing.cacheHitRatio"></label>
+                <input type="number" id="billingCacheHitRatio" min="0" max="100" step="0.01" inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingCacheCreationRatio" data-i18n="billing.cacheCreationRatio"></label>
+                <input type="number" id="billingCacheCreationRatio" min="0" max="100" step="0.01"
+                  inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingCacheTriggerProbability"
+                  data-i18n="billing.cacheTriggerProbability"></label>
+                <input type="number" id="billingCacheTriggerProbability" min="0" max="100" step="0.01"
+                  inputmode="decimal" />
+              </div>
+              <div class="form-group" style="flex: 1 1 10rem; margin-bottom: 0;">
+                <label for="billingMinTokens" data-i18n="billing.minTokens"></label>
+                <input type="number" id="billingMinTokens" min="0" step="1" inputmode="numeric" />
+              </div>
+            </div>
+            <small data-i18n="billing.cacheHint"></small>
+          </div>
+
+          <p id="billingValidation" class="danger-text text-sm hidden" role="alert"></p>
+          <div class="flex flex-wrap items-center" style="gap: 0.5rem; margin-top: 1rem;">
+            <button class="btn btn-primary btn-sm" id="saveBillingBtn" type="button">
+              <i class="fa-solid fa-floppy-disk"></i>
+              <span data-i18n="billing.save"></span>
+            </button>
+            <button class="btn btn-secondary btn-sm" id="resetBillingBtn" type="button">
+              <i class="fa-solid fa-rotate-left"></i>
+              <span data-i18n="billing.restoreDefaults"></span>
+            </button>
+          </div>
         </div>
       </div>
 

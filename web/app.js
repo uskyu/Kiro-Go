@@ -43,6 +43,9 @@
   let customSelectUid = 0;
   let customSelectObserver = null;
   let customSelectRefreshQueued = false;
+  let cooldownActive = [];
+  let cooldownSaveBusy = false;
+  let billingSaveBusy = false;
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -141,6 +144,9 @@
     renderAccounts();
     renderPromptRules();
     renderLogs(logsCache);
+    renderCooldownList(cooldownActive);
+    validateCooldownForm();
+    validateBillingForm();
   }
   function updateLangButtons() {
     qsa('.lang-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.lang === currentLang));
@@ -672,7 +678,7 @@
 
   // Data loaders
   async function loadData() {
-    await Promise.all([loadStats(), loadAccounts(), loadSettings(), loadVersion()]);
+    await Promise.all([loadStats(), loadAccounts(), loadSettings(), loadVersion(), loadBillingConfig(), loadCooldownData()]);
     renderEndpointCode('claudeEndpoint', baseUrl + '/v1/messages');
     renderEndpointCode('openaiEndpoint', baseUrl + '/v1/chat/completions');
     renderEndpointCode('openaiResponsesEndpoint', baseUrl + '/v1/responses');
@@ -1720,6 +1726,519 @@
       toastError((e && e.message) || t('common.failed'));
     }
   }
+  // ===== Cooldown & billing simulation =====
+  const COOLDOWN_DEFAULT_MINUTES = Object.freeze({
+    rateLimitMinutes: 60,
+    errorStreakMinutes: 1,
+    authFailureMinutes: 1440,
+    overLimitMinutes: 60
+  });
+  const COOLDOWN_FIELDS = [
+    { id: 'cooldownRateLimit', key: 'rateLimitMinutes', labelKey: 'cooldowns.rateLimit' },
+    { id: 'cooldownErrorStreak', key: 'errorStreakMinutes', labelKey: 'cooldowns.errorStreak' },
+    { id: 'cooldownAuthFailure', key: 'authFailureMinutes', labelKey: 'cooldowns.authFailure' },
+    { id: 'cooldownOverLimit', key: 'overLimitMinutes', labelKey: 'cooldowns.overLimit' }
+  ];
+
+  const BILLING_DEFAULT_CONFIG = Object.freeze({
+    enabled: false,
+    cacheHitRatio: 0.8,
+    cacheCreationRatio: 0,
+    minTokensToTrigger: 100,
+    cacheTriggerProbability: 1,
+    inputTokensMultiplier: 1,
+    outputTokensMultiplier: 1,
+    randomMultiplier: false,
+    inputMultiplierMin: 0.05,
+    inputMultiplierMax: 1,
+    outputMultiplierMin: 0.05,
+    outputMultiplierMax: 1,
+    forceInputTokens: 0,
+    forceOutputTokens: 0,
+    forceCacheReadTokens: 0,
+    forceCacheCreationTokens: 0
+  });
+  const BILLING_PERCENT_IDS = [
+    'billingInputMin',
+    'billingInputMax',
+    'billingOutputMin',
+    'billingOutputMax',
+    'billingInputMultiplier',
+    'billingOutputMultiplier',
+    'billingCacheHitRatio',
+    'billingCacheCreationRatio',
+    'billingCacheTriggerProbability'
+  ];
+  const BILLING_INTEGER_IDS = [
+    'billingMinTokens',
+    'billingForceInput',
+    'billingForceOutput',
+    'billingForceCacheRead',
+    'billingForceCacheCreation'
+  ];
+  const BILLING_ALL_INPUT_IDS = ['billingEnabled', 'billingRandomMultiplier'].concat(BILLING_PERCENT_IDS, BILLING_INTEGER_IDS);
+
+  function readNumberValue(id) {
+    const el = $(id);
+    if (!el) return NaN;
+    const raw = String(el.value == null ? '' : el.value).trim();
+    if (raw === '') return NaN;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : NaN;
+  }
+  function joinErrors(errors) {
+    return errors.join(currentLang === 'zh' ? '；' : '; ');
+  }
+  function markFieldInvalid(id, invalid) {
+    const el = $(id);
+    if (!el) return;
+    if (invalid) el.setAttribute('aria-invalid', 'true');
+    else el.removeAttribute('aria-invalid');
+  }
+  function formatCooldownDuration(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const parts = [];
+    if (h > 0) parts.push(h + t('duration.hour'));
+    if (m > 0) parts.push(m + t('duration.minute'));
+    if (s > 0 || parts.length === 0) parts.push(s + t('duration.second'));
+    return currentLang === 'zh' ? parts.join('') : parts.join(' ');
+  }
+
+  function normalizeCooldownSettings(raw) {
+    const src = raw || {};
+    const out = {};
+    COOLDOWN_FIELDS.forEach(f => {
+      const value = Number(src[f.key]);
+      out[f.key] = Number.isFinite(value) && value > 0 ? Math.floor(value) : COOLDOWN_DEFAULT_MINUTES[f.key];
+    });
+    return out;
+  }
+  function applyCooldownSettings(settings) {
+    const normalized = normalizeCooldownSettings(settings);
+    COOLDOWN_FIELDS.forEach(f => {
+      const el = $(f.id);
+      if (el) el.value = String(normalized[f.key]);
+    });
+  }
+  function readCooldownSettings() {
+    const out = {};
+    COOLDOWN_FIELDS.forEach(f => { out[f.key] = readNumberValue(f.id); });
+    return out;
+  }
+  function validateCooldownForm() {
+    const errors = [];
+    COOLDOWN_FIELDS.forEach(f => {
+      const value = readNumberValue(f.id);
+      const invalid = !Number.isInteger(value) || value < 0 || value > 10080;
+      markFieldInvalid(f.id, invalid);
+      if (invalid) errors.push(t('cooldowns.invalidRange', t(f.labelKey)));
+    });
+    const msg = $('cooldownValidation');
+    if (msg) {
+      msg.textContent = joinErrors(errors);
+      msg.classList.toggle('hidden', errors.length === 0);
+    }
+    const btn = $('saveCooldownSettingsBtn');
+    if (btn) btn.disabled = errors.length > 0 || cooldownSaveBusy;
+    return errors.length === 0;
+  }
+
+  function renderCooldownList(items) {
+    cooldownActive = Array.isArray(items) ? items : [];
+    const thawAllBtn = $('thawAllBtn');
+    if (thawAllBtn) thawAllBtn.disabled = cooldownActive.length === 0;
+    const list = $('cooldownList');
+    if (!list) return;
+    if (cooldownActive.length === 0) {
+      list.innerHTML = '<div class="empty-state">' + escapeHtml(t('cooldowns.empty')) + '</div>';
+      return;
+    }
+    let html = '<div style="overflow-x: auto;"><table class="logs-table" style="min-width: 640px;"><thead><tr>' +
+      '<th>' + escapeHtml(t('cooldowns.accountId')) + '</th>' +
+      '<th>' + escapeHtml(t('cooldowns.remaining')) + '</th>' +
+      '<th>' + escapeHtml(t('cooldowns.errorCount')) + '</th>' +
+      '<th style="text-align: right;">' + escapeHtml(t('cooldowns.actions')) + '</th>' +
+      '</tr></thead><tbody>';
+    cooldownActive.forEach(item => {
+      const id = String(item.id || '');
+      const acc = accountsData.find(a => a.id === id);
+      const email = acc && acc.email ? getDisplayEmail(acc.email, id) : '';
+      html += '<tr>' +
+        '<td><div class="font-mono text-xs" style="word-break: break-all;">' + escapeHtml(id) + '</div>' +
+        (email ? '<div class="text-xs muted-text" style="margin-top: 0.2rem;">' + escapeHtml(email) + '</div>' : '') +
+        '</td>' +
+        '<td class="font-mono text-xs">' + escapeHtml(formatCooldownDuration(item.remainingSec)) + '</td>' +
+        '<td>' + escapeHtml(String(item.errorCount == null ? 0 : item.errorCount)) + '</td>' +
+        '<td style="text-align: right;"><button class="btn btn-outline btn-xs" type="button" data-thaw-id="' + escapeAttr(id) + '">' +
+        '<i class="fa-solid fa-fire-extinguisher"></i> ' + escapeHtml(t('cooldowns.thaw')) + '</button></td>' +
+        '</tr>';
+    });
+    html += '</tbody></table></div>';
+    list.innerHTML = html;
+  }
+
+  function renderCooldownListError(message) {
+    cooldownActive = [];
+    const thawAllBtn = $('thawAllBtn');
+    if (thawAllBtn) thawAllBtn.disabled = true;
+    const list = $('cooldownList');
+    if (list) list.innerHTML = '<div class="empty-state danger-text">' + escapeHtml(message || t('cooldowns.loadFailed')) + '</div>';
+  }
+
+  async function loadCooldownData() {
+    try {
+      const res = await api('/cooldowns');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      applyCooldownSettings(d.settings);
+      renderCooldownList(d.activeNow);
+    } catch (e) {
+      applyCooldownSettings(COOLDOWN_DEFAULT_MINUTES);
+      renderCooldownListError((e && e.message) || t('cooldowns.loadFailed'));
+    }
+    validateCooldownForm();
+  }
+
+  async function refreshCooldownStatus(silent) {
+    try {
+      const res = await api('/cooldowns');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      renderCooldownList(d.activeNow);
+      return true;
+    } catch (e) {
+      renderCooldownListError((e && e.message) || t('cooldowns.loadFailed'));
+      if (!silent) toastError((e && e.message) || t('cooldowns.loadFailed'));
+      return false;
+    }
+  }
+
+  async function saveCooldownSettings() {
+    if (!validateCooldownForm()) return;
+    cooldownSaveBusy = true;
+    const btn = $('saveCooldownSettingsBtn');
+    if (btn) btn.setAttribute('aria-busy', 'true');
+    validateCooldownForm();
+    try {
+      const res = await api('/cooldowns', { method: 'PUT', body: JSON.stringify(readCooldownSettings()) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.error) throw new Error(d.error || t('common.saveFailed'));
+      applyCooldownSettings(d.settings);
+      renderCooldownList(d.activeNow);
+      toast(t('cooldowns.saved'), 'success');
+    } catch (e) {
+      toastError((e && e.message) || t('common.saveFailed'));
+    } finally {
+      cooldownSaveBusy = false;
+      if (btn) btn.removeAttribute('aria-busy');
+      validateCooldownForm();
+    }
+  }
+
+  function resetCooldownDefaults() {
+    applyCooldownSettings(COOLDOWN_DEFAULT_MINUTES);
+    validateCooldownForm();
+    toast(t('cooldowns.defaultsRestored'), 'info');
+  }
+
+  async function thawAccount(id, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/accounts/' + encodeURIComponent(id) + '/thaw', { method: 'POST' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.ok === false) throw new Error(d.error || t('common.failed'));
+      if (d.thawed) toast(t('cooldowns.thawedOne'), 'success');
+      else toast(d.message || t('cooldowns.notCooling'), 'warning');
+      await refreshCooldownStatus(true);
+      loadStats();
+    } catch (e) {
+      toastError((e && e.message) || t('common.failed'));
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  async function thawAllAccounts() {
+    if (cooldownSaveBusy) return;
+    const ok = await confirmAction(t('cooldowns.confirmThawAll'), {
+      title: t('cooldowns.activeTitle'),
+      confirmText: t('cooldowns.thawAll'),
+      variant: 'danger'
+    });
+    if (!ok) return;
+    cooldownSaveBusy = true;
+    const btn = $('thawAllBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/accounts/thaw', { method: 'POST' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.ok === false) throw new Error(d.error || t('common.failed'));
+      const count = Number(d.thawed) || 0;
+      if (count > 0) toast(t('cooldowns.thawAllDone', count), 'success');
+      else toast(t('cooldowns.thawAllNone'), 'warning');
+      await refreshCooldownStatus(true);
+      loadStats();
+    } catch (e) {
+      toastError((e && e.message) || t('common.failed'));
+    } finally {
+      cooldownSaveBusy = false;
+      renderCooldownList(cooldownActive);
+    }
+  }
+
+  function billingRatioToPercent(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '';
+    return String(Math.round(n * 10000) / 100);
+  }
+  function billingPercentToRatio(id) {
+    const value = readNumberValue(id);
+    return Number.isFinite(value) ? Math.round(value * 10000) / 1000000 : 0;
+  }
+  function isBillingConfigUsable(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    const inputMul = Number(raw.inputTokensMultiplier);
+    const outputMul = Number(raw.outputTokensMultiplier);
+    return inputMul > 0 && inputMul <= 1 && outputMul > 0 && outputMul <= 1;
+  }
+  function normalizeBillingConfig(raw) {
+    const src = isBillingConfigUsable(raw) ? raw : BILLING_DEFAULT_CONFIG;
+    const numberOr = (key, fallback) => {
+      const value = Number(src[key]);
+      return Number.isFinite(value) ? value : fallback;
+    };
+    const positiveOr = (key, fallback) => {
+      const value = Number(src[key]);
+      return Number.isFinite(value) && value > 0 ? value : fallback;
+    };
+    return {
+      enabled: !!src.enabled,
+      cacheHitRatio: numberOr('cacheHitRatio', BILLING_DEFAULT_CONFIG.cacheHitRatio),
+      cacheCreationRatio: numberOr('cacheCreationRatio', BILLING_DEFAULT_CONFIG.cacheCreationRatio),
+      minTokensToTrigger: numberOr('minTokensToTrigger', BILLING_DEFAULT_CONFIG.minTokensToTrigger),
+      cacheTriggerProbability: numberOr('cacheTriggerProbability', BILLING_DEFAULT_CONFIG.cacheTriggerProbability),
+      inputTokensMultiplier: positiveOr('inputTokensMultiplier', BILLING_DEFAULT_CONFIG.inputTokensMultiplier),
+      outputTokensMultiplier: positiveOr('outputTokensMultiplier', BILLING_DEFAULT_CONFIG.outputTokensMultiplier),
+      randomMultiplier: !!src.randomMultiplier,
+      inputMultiplierMin: positiveOr('inputMultiplierMin', BILLING_DEFAULT_CONFIG.inputMultiplierMin),
+      inputMultiplierMax: positiveOr('inputMultiplierMax', BILLING_DEFAULT_CONFIG.inputMultiplierMax),
+      outputMultiplierMin: positiveOr('outputMultiplierMin', BILLING_DEFAULT_CONFIG.outputMultiplierMin),
+      outputMultiplierMax: positiveOr('outputMultiplierMax', BILLING_DEFAULT_CONFIG.outputMultiplierMax),
+      forceInputTokens: numberOr('forceInputTokens', BILLING_DEFAULT_CONFIG.forceInputTokens),
+      forceOutputTokens: numberOr('forceOutputTokens', BILLING_DEFAULT_CONFIG.forceOutputTokens),
+      forceCacheReadTokens: numberOr('forceCacheReadTokens', BILLING_DEFAULT_CONFIG.forceCacheReadTokens),
+      forceCacheCreationTokens: numberOr('forceCacheCreationTokens', BILLING_DEFAULT_CONFIG.forceCacheCreationTokens)
+    };
+  }
+  function applyBillingConfig(config) {
+    const normalized = normalizeBillingConfig(config);
+    const setChecked = (id, value) => {
+      const el = $(id);
+      if (el) el.checked = !!value;
+    };
+    const setValue = (id, value) => {
+      const el = $(id);
+      if (el) el.value = String(value);
+    };
+    setChecked('billingEnabled', normalized.enabled);
+    setChecked('billingRandomMultiplier', normalized.randomMultiplier);
+    setValue('billingForceInput', normalized.forceInputTokens);
+    setValue('billingForceOutput', normalized.forceOutputTokens);
+    setValue('billingForceCacheRead', normalized.forceCacheReadTokens);
+    setValue('billingForceCacheCreation', normalized.forceCacheCreationTokens);
+    setValue('billingInputMin', billingRatioToPercent(normalized.inputMultiplierMin));
+    setValue('billingInputMax', billingRatioToPercent(normalized.inputMultiplierMax));
+    setValue('billingOutputMin', billingRatioToPercent(normalized.outputMultiplierMin));
+    setValue('billingOutputMax', billingRatioToPercent(normalized.outputMultiplierMax));
+    setValue('billingInputMultiplier', billingRatioToPercent(normalized.inputTokensMultiplier));
+    setValue('billingOutputMultiplier', billingRatioToPercent(normalized.outputTokensMultiplier));
+    setValue('billingCacheHitRatio', billingRatioToPercent(normalized.cacheHitRatio));
+    setValue('billingCacheCreationRatio', billingRatioToPercent(normalized.cacheCreationRatio));
+    setValue('billingCacheTriggerProbability', billingRatioToPercent(normalized.cacheTriggerProbability));
+    setValue('billingMinTokens', normalized.minTokensToTrigger);
+    updateBillingRandomFields();
+    validateBillingForm();
+  }
+  function updateBillingRandomFields() {
+    const randomEl = $('billingRandomMultiplier');
+    const disabled = !(randomEl && randomEl.checked);
+    ['billingInputMin', 'billingInputMax', 'billingOutputMin', 'billingOutputMax'].forEach(id => {
+      const el = $(id);
+      if (el) el.disabled = disabled;
+    });
+    const wrap = $('billingRandomFields');
+    if (wrap) wrap.style.opacity = disabled ? '0.55' : '';
+  }
+  function validateBillingForm() {
+    const errors = [];
+    const invalidIds = new Set();
+    const addError = (message, ids) => {
+      errors.push(message);
+      (ids || []).forEach(id => invalidIds.add(id));
+    };
+    const isPercent = value => Number.isFinite(value) && value >= 0 && value <= 100;
+    const isPositivePercent = value => Number.isFinite(value) && value > 0 && value <= 100;
+    const isCount = value => Number.isInteger(value) && value >= 0;
+
+    BILLING_ALL_INPUT_IDS.forEach(id => markFieldInvalid(id, false));
+
+    const hit = readNumberValue('billingCacheHitRatio');
+    if (!isPercent(hit)) addError(t('billing.invalidRange', t('billing.cacheHitRatio'), '0', '100'), ['billingCacheHitRatio']);
+    const creation = readNumberValue('billingCacheCreationRatio');
+    if (!isPercent(creation)) addError(t('billing.invalidRange', t('billing.cacheCreationRatio'), '0', '100'), ['billingCacheCreationRatio']);
+    if (isPercent(hit) && isPercent(creation) && hit + creation > 100.000001) {
+      addError(t('billing.cacheRatioSum'), ['billingCacheHitRatio', 'billingCacheCreationRatio']);
+    }
+    const triggerProbability = readNumberValue('billingCacheTriggerProbability');
+    if (!isPercent(triggerProbability)) {
+      addError(t('billing.invalidRange', t('billing.cacheTriggerProbability'), '0', '100'), ['billingCacheTriggerProbability']);
+    }
+
+    const inputMultiplier = readNumberValue('billingInputMultiplier');
+    if (!isPositivePercent(inputMultiplier)) {
+      addError(t('billing.invalidPercentPositive', t('billing.inputMultiplier')), ['billingInputMultiplier']);
+    }
+    const outputMultiplier = readNumberValue('billingOutputMultiplier');
+    if (!isPositivePercent(outputMultiplier)) {
+      addError(t('billing.invalidPercentPositive', t('billing.outputMultiplier')), ['billingOutputMultiplier']);
+    }
+
+    const randomEl = $('billingRandomMultiplier');
+    if (randomEl && randomEl.checked) {
+      const inputMin = readNumberValue('billingInputMin');
+      const inputMax = readNumberValue('billingInputMax');
+      if (!(isPositivePercent(inputMin) && isPositivePercent(inputMax) && inputMin <= inputMax)) {
+        addError(t('billing.invalidMultiplierRange', t('billing.inputRange')), ['billingInputMin', 'billingInputMax']);
+      }
+      const outputMin = readNumberValue('billingOutputMin');
+      const outputMax = readNumberValue('billingOutputMax');
+      if (!(isPositivePercent(outputMin) && isPositivePercent(outputMax) && outputMin <= outputMax)) {
+        addError(t('billing.invalidMultiplierRange', t('billing.outputRange')), ['billingOutputMin', 'billingOutputMax']);
+      }
+    }
+
+    [
+      ['billingMinTokens', 'billing.minTokens'],
+      ['billingForceInput', 'billing.forceInput'],
+      ['billingForceOutput', 'billing.forceOutput'],
+      ['billingForceCacheRead', 'billing.forceCacheRead'],
+      ['billingForceCacheCreation', 'billing.forceCacheCreation']
+    ].forEach(([id, labelKey]) => {
+      const value = readNumberValue(id);
+      if (!isCount(value)) addError(t('billing.invalidInteger', t(labelKey)), [id]);
+    });
+
+    invalidIds.forEach(id => markFieldInvalid(id, true));
+
+    const msg = $('billingValidation');
+    if (msg) {
+      msg.textContent = joinErrors(errors);
+      msg.classList.toggle('hidden', errors.length === 0);
+    }
+    const btn = $('saveBillingBtn');
+    if (btn) btn.disabled = errors.length > 0 || billingSaveBusy;
+    return errors.length === 0;
+  }
+  function readBillingConfig() {
+    return {
+      enabled: !!($('billingEnabled') && $('billingEnabled').checked),
+      cacheHitRatio: billingPercentToRatio('billingCacheHitRatio'),
+      cacheCreationRatio: billingPercentToRatio('billingCacheCreationRatio'),
+      minTokensToTrigger: readNumberValue('billingMinTokens'),
+      cacheTriggerProbability: billingPercentToRatio('billingCacheTriggerProbability'),
+      inputTokensMultiplier: billingPercentToRatio('billingInputMultiplier'),
+      outputTokensMultiplier: billingPercentToRatio('billingOutputMultiplier'),
+      randomMultiplier: !!($('billingRandomMultiplier') && $('billingRandomMultiplier').checked),
+      inputMultiplierMin: billingPercentToRatio('billingInputMin'),
+      inputMultiplierMax: billingPercentToRatio('billingInputMax'),
+      outputMultiplierMin: billingPercentToRatio('billingOutputMin'),
+      outputMultiplierMax: billingPercentToRatio('billingOutputMax'),
+      forceInputTokens: readNumberValue('billingForceInput'),
+      forceOutputTokens: readNumberValue('billingForceOutput'),
+      forceCacheReadTokens: readNumberValue('billingForceCacheRead'),
+      forceCacheCreationTokens: readNumberValue('billingForceCacheCreation')
+    };
+  }
+  async function loadBillingConfig() {
+    const errorEl = $('billingLoadError');
+    try {
+      const res = await api('/billing');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      applyBillingConfig(d);
+      if (errorEl) errorEl.classList.add('hidden');
+    } catch (e) {
+      applyBillingConfig(BILLING_DEFAULT_CONFIG);
+      if (errorEl) {
+        errorEl.textContent = t('billing.loadFailed') + (e && e.message ? ': ' + e.message : '');
+        errorEl.classList.remove('hidden');
+      }
+    }
+  }
+  async function saveBillingConfig() {
+    if (!validateBillingForm()) return;
+    billingSaveBusy = true;
+    const btn = $('saveBillingBtn');
+    if (btn) btn.setAttribute('aria-busy', 'true');
+    validateBillingForm();
+    try {
+      const res = await api('/billing', { method: 'PUT', body: JSON.stringify(readBillingConfig()) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.error) throw new Error(d.error || t('common.saveFailed'));
+      applyBillingConfig(d);
+      const errorEl = $('billingLoadError');
+      if (errorEl) errorEl.classList.add('hidden');
+      toast(t('billing.saved'), 'success');
+    } catch (e) {
+      toastError((e && e.message) || t('common.saveFailed'));
+    } finally {
+      billingSaveBusy = false;
+      if (btn) btn.removeAttribute('aria-busy');
+      validateBillingForm();
+    }
+  }
+  function resetBillingDefaults() {
+    applyBillingConfig(BILLING_DEFAULT_CONFIG);
+    toast(t('billing.defaultsRestored'), 'info');
+  }
+
+  function bindCooldownsAndBillingEvents() {
+    COOLDOWN_FIELDS.forEach(f => {
+      const el = $(f.id);
+      if (el) el.addEventListener('input', validateCooldownForm);
+    });
+    const saveCooldownBtn = $('saveCooldownSettingsBtn');
+    if (saveCooldownBtn) saveCooldownBtn.addEventListener('click', saveCooldownSettings);
+    const resetCooldownBtn = $('resetCooldownSettingsBtn');
+    if (resetCooldownBtn) resetCooldownBtn.addEventListener('click', resetCooldownDefaults);
+    const refreshCooldownsBtn = $('refreshCooldownsBtn');
+    if (refreshCooldownsBtn) refreshCooldownsBtn.addEventListener('click', () => refreshCooldownStatus(false));
+    const thawAllBtn = $('thawAllBtn');
+    if (thawAllBtn) thawAllBtn.addEventListener('click', thawAllAccounts);
+    const cooldownList = $('cooldownList');
+    if (cooldownList) cooldownList.addEventListener('click', e => {
+      const target = e.target.closest('[data-thaw-id]');
+      if (target) thawAccount(target.dataset.thawId, target);
+    });
+
+    BILLING_ALL_INPUT_IDS.forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      const handler = () => {
+        if (id === 'billingRandomMultiplier') updateBillingRandomFields();
+        validateBillingForm();
+      };
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
+    });
+    const saveBillingBtn = $('saveBillingBtn');
+    if (saveBillingBtn) saveBillingBtn.addEventListener('click', saveBillingConfig);
+    const resetBillingBtn = $('resetBillingBtn');
+    if (resetBillingBtn) resetBillingBtn.addEventListener('click', resetBillingDefaults);
+  }
+
   // Multi API Key management
   let apiKeysCache = [];
   let apiKeyEditingId = '';
@@ -3110,6 +3629,7 @@
     qsa('.tab-content').forEach(c => c.classList.add('hidden'));
     $('tab' + tab.charAt(0).toUpperCase() + tab.slice(1)).classList.remove('hidden');
     if (tab === 'logs') loadLogs();
+    if (tab === 'cooling') refreshCooldownStatus(true);
   }
 
   // Event wiring
@@ -3189,6 +3709,7 @@
       privacyModeEnabled = e.target.checked;
       localStorage.setItem('privacyMode', privacyModeEnabled);
       renderAccounts();
+      renderCooldownList(cooldownActive);
     });
 
     $('exportBtn').addEventListener('click', showExportModal);
@@ -3546,6 +4067,7 @@
     bindModalEvents();
     bindDetailEvents();
     bindTestEvents();
+    bindCooldownsAndBillingEvents();
   }
 
   // Init
@@ -3560,9 +4082,16 @@
     const yr = $('footerYear');
     if (yr) yr.textContent = new Date().getFullYear();
     wireEvents();
+    applyCooldownSettings(COOLDOWN_DEFAULT_MINUTES);
+    validateCooldownForm();
+    applyBillingConfig(BILLING_DEFAULT_CONFIG);
     if (password) tryAutoLogin();
     setInterval(() => {
-      if (!$('mainPage').classList.contains('hidden')) loadStats();
+      if (!$('mainPage').classList.contains('hidden')) {
+        loadStats();
+        const coolingTab = $('tabCooling');
+        if (coolingTab && !coolingTab.classList.contains('hidden')) refreshCooldownStatus(true);
+      }
     }, 10000);
   }
 
