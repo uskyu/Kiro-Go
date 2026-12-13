@@ -22,6 +22,8 @@ type billingPlan struct {
 	cacheHitRatio      float64
 	cacheCreationRatio float64
 	minTokens          int
+	// downgrade1hTo5m 把 1h 缓存创建并入 5m（1h 单价更贵）
+	downgrade1hTo5m bool
 }
 
 // sampleBillingPlan 依据当前配置采样一次计费方案（未启用时返回 nil）
@@ -51,6 +53,8 @@ func sampleBillingPlan() *billingPlan {
 		cacheHitRatio:      cfg.CacheHitRatio,
 		cacheCreationRatio: cfg.CacheCreationRatio,
 		minTokens:          cfg.MinTokensToTrigger,
+		// 未配置时默认降级（省钱）
+		downgrade1hTo5m: cfg.Downgrade1hTo5m == nil || *cfg.Downgrade1hTo5m,
 	}
 }
 
@@ -116,6 +120,33 @@ func (p *billingPlan) apply(inputTokens, outputTokens int, usage promptCacheUsag
 			adjusted.CacheCreation5mInputTokens = adjusted.CacheCreationInputTokens
 			adjusted.CacheCreation1hInputTokens = 0
 		}
+	}
+
+	// 明细与总数必须一致。
+	//
+	// 原版 Compute 里 creation 被 85% 上限截断，但 computePromptCacheTTLBreakdown
+	// 用的是 100% 的 TotalInputTokens 作基数，会出现 5m+1h > creation 的矛盾。
+	// 这里按比例把明细缩到 creation 总数，保证下游计费可复算。
+	detail := adjusted.CacheCreation5mInputTokens + adjusted.CacheCreation1hInputTokens
+	if detail > adjusted.CacheCreationInputTokens && detail > 0 {
+		ratio := float64(adjusted.CacheCreationInputTokens) / float64(detail)
+		m5 := int(float64(adjusted.CacheCreation5mInputTokens) * ratio)
+		if m5 > adjusted.CacheCreationInputTokens {
+			m5 = adjusted.CacheCreationInputTokens
+		}
+		adjusted.CacheCreation5mInputTokens = m5
+		adjusted.CacheCreation1hInputTokens = adjusted.CacheCreationInputTokens - m5
+		if adjusted.CacheCreation1hInputTokens < 0 {
+			adjusted.CacheCreation1hInputTokens = 0
+		}
+	}
+
+	// 1h 缓存单价（通常 ¥30.4/M）比 5m（¥19/M）贵约 60%，
+	// 而这里的缓存本来就是虚拟出来的，没有真实 TTL 差异。
+	// 默认把 1h 全部并入 5m，直接降低下游计费。
+	if p.downgrade1hTo5m && adjusted.CacheCreation1hInputTokens > 0 {
+		adjusted.CacheCreation5mInputTokens += adjusted.CacheCreation1hInputTokens
+		adjusted.CacheCreation1hInputTokens = 0
 	}
 
 	return reportedInput, reportedOutput, adjusted

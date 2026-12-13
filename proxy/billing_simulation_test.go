@@ -117,3 +117,39 @@ func TestCacheCreationDetailConsistent(t *testing.T) {
 			detailSum, adj.CacheCreationInputTokens)
 	}
 }
+
+// TestDetailNormalizedWhenExceedsCreation 验证明细超过总数时按比例归一化。
+// 生产曾出现 cache_creation=3241 而 ephemeral_1h=3813 的矛盾。
+func TestDetailNormalizedWhenExceedsCreation(t *testing.T) {
+	usage := promptCacheUsage{
+		CacheCreationInputTokens:   3241,
+		CacheCreation1hInputTokens: 3813, // 大于总数
+	}
+	plan := &billingPlan{enabled: true, inputRatio: 1.0, outputRatio: 1.0, minTokens: 0}
+	_, _, adj := plan.apply(20000, 10, usage)
+
+	if adj.CacheCreation5mInputTokens+adj.CacheCreation1hInputTokens > adj.CacheCreationInputTokens {
+		t.Fatalf("明细之和 %d 不应超过 creation 总数 %d",
+			adj.CacheCreation5mInputTokens+adj.CacheCreation1hInputTokens,
+			adj.CacheCreationInputTokens)
+	}
+}
+
+// TestDowngrade1hTo5m 验证 1h 缓存创建被并入 5m（1h 单价更贵）。
+func TestDowngrade1hTo5m(t *testing.T) {
+	usage := promptCacheUsage{
+		CacheCreationInputTokens:   1000,
+		CacheCreation1hInputTokens: 1000,
+	}
+	on := true
+	plan := &billingPlan{enabled: true, inputRatio: 1.0, outputRatio: 1.0, minTokens: 0,
+		downgrade1hTo5m: true}
+	_, _, adj := plan.apply(50000, 10, usage)
+	if adj.CacheCreation1hInputTokens != 0 {
+		t.Fatalf("开启降级时 1h 应为 0，实际 %d", adj.CacheCreation1hInputTokens)
+	}
+	if adj.CacheCreation5mInputTokens != 1000 {
+		t.Fatalf("1h 应并入 5m，5m 应为 1000，实际 %d", adj.CacheCreation5mInputTokens)
+	}
+	_ = on
+}

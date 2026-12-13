@@ -176,22 +176,27 @@ type ApiKeyEntry struct {
 // 优先级：强制覆盖 > 随机倍率 > 固定倍率。
 // 所有倍率仅影响上报给客户端的 usage，不影响发给上游的请求内容。
 type BillingSimulationConfig struct {
-	Enabled                 bool    `json:"enabled"`
-	CacheHitRatio           float64 `json:"cacheHitRatio"`           // 0-1，标记多少比例的 input 为 cache_read
-	CacheCreationRatio      float64 `json:"cacheCreationRatio"`      // 0-1，标记多少比例为 cache_creation
-	MinTokensToTrigger      int     `json:"minTokensToTrigger"`      // 低于此 input 量不模拟
-	CacheTriggerProbability float64 `json:"cacheTriggerProbability"` // 0-1，每次请求按此概率触发
-	InputTokensMultiplier   float64 `json:"inputTokensMultiplier"`
-	OutputTokensMultiplier  float64 `json:"outputTokensMultiplier"`
-	RandomMultiplier        bool    `json:"randomMultiplier"`
-	InputMultiplierMin      float64 `json:"inputMultiplierMin"`
-	InputMultiplierMax      float64 `json:"inputMultiplierMax"`
-	OutputMultiplierMin     float64 `json:"outputMultiplierMin"`
-	OutputMultiplierMax     float64 `json:"outputMultiplierMax"`
-	ForceInputTokens        int     `json:"forceInputTokens"`        // >0 时写死该值
-	ForceOutputTokens       int     `json:"forceOutputTokens"`
-	ForceCacheReadTokens    int     `json:"forceCacheReadTokens"`
-	ForceCacheCreationTokens int    `json:"forceCacheCreationTokens"`
+	Enabled                  bool    `json:"enabled"`
+	CacheHitRatio            float64 `json:"cacheHitRatio"`           // 0-1，标记多少比例的 input 为 cache_read
+	CacheCreationRatio       float64 `json:"cacheCreationRatio"`      // 0-1，标记多少比例为 cache_creation
+	MinTokensToTrigger       int     `json:"minTokensToTrigger"`      // 低于此 input 量不模拟
+	CacheTriggerProbability  float64 `json:"cacheTriggerProbability"` // 0-1，每次请求按此概率触发
+	InputTokensMultiplier    float64 `json:"inputTokensMultiplier"`
+	OutputTokensMultiplier   float64 `json:"outputTokensMultiplier"`
+	RandomMultiplier         bool    `json:"randomMultiplier"`
+	InputMultiplierMin       float64 `json:"inputMultiplierMin"`
+	InputMultiplierMax       float64 `json:"inputMultiplierMax"`
+	OutputMultiplierMin      float64 `json:"outputMultiplierMin"`
+	OutputMultiplierMax      float64 `json:"outputMultiplierMax"`
+	ForceInputTokens         int     `json:"forceInputTokens"` // >0 时写死该值
+	ForceOutputTokens        int     `json:"forceOutputTokens"`
+	ForceCacheReadTokens     int     `json:"forceCacheReadTokens"`
+	ForceCacheCreationTokens int     `json:"forceCacheCreationTokens"`
+
+	// Downgrade1hTo5m 把 1h 缓存创建并入 5m。
+	// 1h 单价通常比 5m 贵约 60%，而缓存本身是虚拟的，没有真实 TTL 差异。
+	// nil（未配置）时默认 true。
+	Downgrade1hTo5m *bool `json:"downgrade1hTo5m,omitempty"`
 }
 
 // CooldownSettings 账号冷却时长设置（单位：分钟）
