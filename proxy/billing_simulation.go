@@ -31,7 +31,12 @@ func sampleBillingPlan() *billingPlan {
 		return nil
 	}
 	// 概率触发：未命中则本请求原样上报
-	if cfg.CacheTriggerProbability < 1.0 && rand.Float64() > cfg.CacheTriggerProbability {
+	// 未配置（0）视为「总是触发」，否则用户开了开关却永不生效
+	prob := cfg.CacheTriggerProbability
+	if prob <= 0 || prob > 1.0 {
+		prob = 1.0
+	}
+	if prob < 1.0 && rand.Float64() > prob {
 		return nil
 	}
 
@@ -114,15 +119,29 @@ func (p *billingPlan) apply(inputTokens, outputTokens int, usage promptCacheUsag
 	return reportedInput, reportedOutput, adjusted
 }
 
-// pickRatio 随机模式用区间随机，否则用固定倍率
+// pickRatio 随机模式用区间随机，否则用固定倍率。
+//
+// 关键兜底：倍率未配置（0 或超出 (0,1]）时按 1.0 处理，即「不打折」。
+// 否则零值会把所有请求的 token 压成 1，属于灾难性误配。
 func pickRatio(random bool, minRatio, maxRatio, fixed float64) float64 {
 	if !random {
+		if fixed <= 0 || fixed > 1.0 {
+			return 1.0
+		}
 		return fixed
 	}
-	if minRatio >= maxRatio {
-		return minRatio
+	lo := minRatio
+	if lo <= 0 || lo > 1.0 {
+		lo = 1.0
 	}
-	return minRatio + rand.Float64()*(maxRatio-minRatio)
+	hi := maxRatio
+	if hi <= 0 || hi > 1.0 {
+		hi = 1.0
+	}
+	if lo >= hi {
+		return lo
+	}
+	return lo + rand.Float64()*(hi-lo)
 }
 
 // simulatedTokens 按倍率或强制值计算上报 token 数（至少为 1）

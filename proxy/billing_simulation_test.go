@@ -1,0 +1,96 @@
+package proxy
+
+import "testing"
+
+// TestZeroMultiplierMeansNoDiscount 验证倍率未配置（0）时不做打折，
+// 而不是把所有 token 压成 1（灾难性误配）。
+func TestZeroMultiplierMeansNoDiscount(t *testing.T) {
+	plan := &billingPlan{
+		enabled:            true,
+		inputRatio:         pickRatio(false, 0.05, 1.0, 0),
+		outputRatio:        pickRatio(false, 0.05, 1.0, 0),
+		cacheHitRatio:      0,
+		cacheCreationRatio: 0,
+		minTokens:          0,
+	}
+	in, out, _ := plan.apply(10000, 500, promptCacheUsage{})
+	if in != 10000 || out != 500 {
+		t.Fatalf("倍率为 0 应视为不打折，实际 in=%d out=%d", in, out)
+	}
+}
+
+// TestConfiguredMultiplierApplies 验证配置的倍率确实生效。
+func TestConfiguredMultiplierApplies(t *testing.T) {
+	plan := &billingPlan{
+		enabled:            true,
+		inputRatio:         pickRatio(false, 0.05, 1.0, 0.1),
+		outputRatio:        pickRatio(false, 0.05, 1.0, 0.23),
+		cacheHitRatio:      0,
+		cacheCreationRatio: 0,
+		minTokens:          0,
+	}
+	in, out, _ := plan.apply(10000, 1000, promptCacheUsage{})
+	if in != 1000 {
+		t.Fatalf("input 应为 10000*0.1=1000，实际 %d", in)
+	}
+	if out != 230 {
+		t.Fatalf("output 应为 1000*0.23=230，实际 %d", out)
+	}
+}
+
+// TestCacheFieldsScaleWithInput 验证方案 A：cache_* 跟随 input 缩放。
+func TestCacheFieldsScaleWithInput(t *testing.T) {
+	usage := promptCacheUsage{
+		CacheReadInputTokens:       4000,
+		CacheCreationInputTokens:   1000,
+		CacheCreation5mInputTokens: 1000,
+	}
+	plan := &billingPlan{enabled: true, inputRatio: 0.1, outputRatio: 1.0, minTokens: 0}
+	_, _, adj := plan.apply(10000, 100, usage)
+	// input 缩放 0.1 倍 → cache_read 4000*0.1=400, creation 1000*0.1=100
+	if adj.CacheReadInputTokens != 400 {
+		t.Fatalf("cache_read 应缩放为 400，实际 %d", adj.CacheReadInputTokens)
+	}
+	if adj.CacheCreationInputTokens != 100 {
+		t.Fatalf("cache_creation 应缩放为 100，实际 %d", adj.CacheCreationInputTokens)
+	}
+}
+
+// TestCacheSumNeverExceedsInput 验证一致性保护：两个 cache 之和不超过上报 input。
+func TestCacheSumNeverExceedsInput(t *testing.T) {
+	usage := promptCacheUsage{CacheReadInputTokens: 9000, CacheCreationInputTokens: 5000}
+	plan := &billingPlan{enabled: true, inputRatio: 0.1, outputRatio: 1.0, minTokens: 0}
+	in, _, adj := plan.apply(10000, 10, usage)
+	sum := adj.CacheReadInputTokens + adj.CacheCreationInputTokens
+	if sum > in {
+		t.Fatalf("cache 之和 %d 不应超过上报 input %d", sum, in)
+	}
+}
+
+// TestForceOverridesWhenSet 验证强制覆盖优先于倍率。
+func TestForceOverridesWhenSet(t *testing.T) {
+	plan := &billingPlan{
+		enabled:     true,
+		inputRatio:  0.1,
+		outputRatio: 0.1,
+		inputAbs:    5000,
+		outputAbs:   800,
+		minTokens:   0,
+	}
+	in, out, _ := plan.apply(100000, 10000, promptCacheUsage{})
+	if in != 5000 || out != 800 {
+		t.Fatalf("强制覆盖应生效，实际 in=%d out=%d", in, out)
+	}
+}
+
+// TestDisabledPlanPassthrough 验证未启用时原样透传。
+func TestDisabledPlanPassthrough(t *testing.T) {
+	usage := promptCacheUsage{CacheReadInputTokens: 100, CacheCreationInputTokens: 50}
+	in, out, adj := (*billingPlan)(nil).apply(1000, 200, usage)
+	if in != 1000 || out != 200 {
+		t.Fatalf("未启用应透传，实际 in=%d out=%d", in, out)
+	}
+	if adj != usage {
+		t.Fatal("未启用时 cache usage 不应改动")
+	}
+}
