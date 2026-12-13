@@ -3,6 +3,8 @@
 package pool
 
 import (
+	"sort"
+
 	"kiro-go/config"
 	"strings"
 	"sync"
@@ -282,12 +284,12 @@ func (p *AccountPool) RecordError(id string, isQuotaError bool) {
 
 	p.errorCounts[id]++
 
+	// 冷却时长取自后台可配置的设置（单位：分钟）
+	settings := config.GetCooldownSettings()
 	if isQuotaError {
-		// 配额错误，冷却 1 小时
-		p.cooldowns[id] = time.Now().Add(time.Hour)
+		p.cooldowns[id] = time.Now().Add(settings.GetRateLimitCooldown())
 	} else if p.errorCounts[id] >= 3 {
-		// 连续 3 次错误，冷却 1 分钟
-		p.cooldowns[id] = time.Now().Add(time.Minute)
+		p.cooldowns[id] = time.Now().Add(settings.GetErrorStreakCooldown())
 	}
 }
 
@@ -364,8 +366,8 @@ func (p *AccountPool) DisableAccount(id, reason string) {
 		_ = err
 	}
 	p.mu.Lock()
-	// Long cooldown as a safety net in case Reload races
-	p.cooldowns[id] = time.Now().Add(24 * time.Hour)
+	// 长冷却作为 Reload 竞态下的兜底，时长同样后台可配
+	p.cooldowns[id] = time.Now().Add(config.GetCooldownSettings().GetAuthFailureCooldown())
 	p.mu.Unlock()
 	p.Reload()
 }
@@ -376,9 +378,61 @@ func (p *AccountPool) DisableAccount(id, reason string) {
 // the next attempt picks a different account, then reload.
 func (p *AccountPool) MarkOverLimit(id string) {
 	p.mu.Lock()
-	p.cooldowns[id] = time.Now().Add(time.Hour)
+	p.cooldowns[id] = time.Now().Add(config.GetCooldownSettings().GetOverLimitCooldown())
 	p.mu.Unlock()
 	p.Reload()
+}
+
+// CooldownInfo 单个账号的冷却状态（供 Admin 面板展示）
+type CooldownInfo struct {
+	ID          string `json:"id"`
+	RemainingSec int64  `json:"remainingSec"` // 剩余秒数，0 表示未冷却
+	ErrorCount  int    `json:"errorCount"`
+}
+
+// GetCooldowns 返回当前所有冷却中的账号及剩余时间
+func (p *AccountPool) GetCooldowns() []CooldownInfo {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	out := make([]CooldownInfo, 0, len(p.cooldowns))
+	for id, until := range p.cooldowns {
+		remaining := int64(until.Sub(now).Seconds())
+		if remaining <= 0 {
+			continue
+		}
+		out = append(out, CooldownInfo{
+			ID:           id,
+			RemainingSec: remaining,
+			ErrorCount:   p.errorCounts[id],
+		})
+	}
+	// 按剩余时间倒序，最久的排前面
+	sort.Slice(out, func(i, j int) bool { return out[i].RemainingSec > out[j].RemainingSec })
+	return out
+}
+
+// ClearCooldown 解冻指定账号并清零错误计数
+//
+// 返回该账号是否确实处于冷却状态（false 表示本来就没冻结）。
+func (p *AccountPool) ClearCooldown(id string) bool {
+	p.mu.Lock()
+	_, existed := p.cooldowns[id]
+	delete(p.cooldowns, id)
+	p.errorCounts[id] = 0
+	p.mu.Unlock()
+	// 冷却不影响账号列表，无需 Reload
+	return existed
+}
+
+// ClearAllCooldowns 一键解冻所有账号，返回解冻数量
+func (p *AccountPool) ClearAllCooldowns() int {
+	p.mu.Lock()
+	n := len(p.cooldowns)
+	p.cooldowns = make(map[string]time.Time)
+	p.errorCounts = make(map[string]int)
+	p.mu.Unlock()
+	return n
 }
 
 // UpdateToken 更新账号 Token

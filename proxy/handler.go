@@ -902,7 +902,19 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 }
 
 // handleClaudeStream Claude 流式响应
+// buildClaudeUsageWithBilling 应用缓存模拟计费后构造 usage map。
+// plan 为 nil（未启用/未命中概率）时原样输出。
+func buildClaudeUsageWithBilling(plan *billingPlan, inputTokens, outputTokens int, usage promptCacheUsage, includeCache bool) map[string]interface{} {
+	if plan != nil {
+		in, out, adj := plan.apply(inputTokens, outputTokens, usage)
+		return buildClaudeUsageMap(in, out, adj, includeCache)
+	}
+	return buildClaudeUsageMap(inputTokens, outputTokens, usage, includeCache)
+}
+
 func (h *Handler) handleClaudeStream(ctx context.Context, w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
+	// 本请求的计费采样（同一请求内复用以保证 usage 前后一致）
+	billingPlan := sampleBillingPlan()
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -938,7 +950,7 @@ func (h *Handler) handleClaudeStream(ctx context.Context, w http.ResponseWriter,
 				"model":         model,
 				"stop_reason":   nil,
 				"stop_sequence": nil,
-				"usage":         buildClaudeUsageMap(startInputTokens, 0, messageStartUsage, cacheProfile != nil),
+				"usage":         buildClaudeUsageWithBilling(billingPlan, startInputTokens, 0, messageStartUsage, cacheProfile != nil),
 			},
 		})
 		messageStarted = true
@@ -1361,7 +1373,7 @@ func (h *Handler) handleClaudeStream(ctx context.Context, w http.ResponseWriter,
 			"delta": map[string]interface{}{
 				"stop_reason": stopReason,
 			},
-			"usage": buildClaudeUsageMap(inputTokens, outputTokens, cacheUsage, cacheProfile != nil),
+			"usage": buildClaudeUsageWithBilling(billingPlan, inputTokens, outputTokens, cacheUsage, cacheProfile != nil),
 		})
 
 		h.sendSSE(w, flusher, "message_stop", map[string]interface{}{
@@ -1534,6 +1546,8 @@ func (h *Handler) getRequestLogs() []RequestLog {
 
 // handleClaudeNonStream Claude 非流式响应
 func (h *Handler) handleClaudeNonStream(ctx context.Context, w http.ResponseWriter, payload *KiroPayload, model string, thinking bool, thinkingOpts claudeThinkingResponseOptions, estimatedInputTokens int, cacheProfile *promptCacheProfile, apiKeyID string) {
+	// 本请求的计费采样
+	billingPlan := sampleBillingPlan()
 	excluded := make(map[string]bool)
 	var lastErr error
 	reqStart := time.Now()
@@ -1656,6 +1670,9 @@ func (h *Handler) handleClaudeNonStream(ctx context.Context, w http.ResponseWrit
 			}
 		}
 
+		if billingPlan != nil {
+			inputTokens, outputTokens, cacheUsage = billingPlan.apply(inputTokens, outputTokens, cacheUsage)
+		}
 		resp := KiroToClaudeResponse(finalContent, responseThinkingContent, includeEmptyThinkingBlock, toolUses, inputTokens, outputTokens, model, upstreamStopReason)
 		resp.Usage.InputTokens = billedClaudeInputTokens(inputTokens, cacheUsage)
 		resp.Usage.CacheCreationInputTokens = cacheUsage.CacheCreationInputTokens
@@ -2425,6 +2442,8 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiAddAccount(w, r)
 	case path == "/accounts/batch" && r.Method == "POST":
 		h.apiBatchAccounts(w, r)
+	case path == "/accounts/thaw" && r.Method == "POST":
+		h.apiThawAllAccounts(w, r)
 	// models/refresh 必须在通用 /refresh 前匹配，否则会被误拦截
 	case path == "/accounts/models/refresh" && r.Method == "POST":
 		h.apiRefreshAllAccountsModels(w, r)
@@ -2437,6 +2456,9 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/accounts/") && strings.HasSuffix(path, "/test") && r.Method == "POST":
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/accounts/"), "/test")
 		h.apiTestAccount(w, r, id)
+	case strings.HasPrefix(path, "/accounts/") && strings.HasSuffix(path, "/thaw") && r.Method == "POST":
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/accounts/"), "/thaw")
+		h.apiThawAccount(w, r, id)
 	case strings.HasPrefix(path, "/accounts/") && strings.HasSuffix(path, "/models/cached") && r.Method == "GET":
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/accounts/"), "/models/cached")
 		h.apiGetAccountModelsCached(w, r, id)
@@ -2480,6 +2502,14 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiImportCredentials(w, r)
 	case path == "/status" && r.Method == "GET":
 		h.apiGetStatus(w, r)
+	case path == "/billing" && r.Method == "GET":
+		h.apiGetBilling(w, r)
+	case path == "/billing" && (r.Method == "POST" || r.Method == "PUT"):
+		h.apiSetBilling(w, r)
+	case path == "/cooldowns" && r.Method == "GET":
+		h.apiGetCooldownSettings(w, r)
+	case path == "/cooldowns" && (r.Method == "POST" || r.Method == "PUT"):
+		h.apiSetCooldownSettings(w, r)
 	case path == "/settings" && r.Method == "GET":
 		h.apiGetSettings(w, r)
 	case path == "/settings" && r.Method == "POST":

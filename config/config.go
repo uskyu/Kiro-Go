@@ -171,6 +171,137 @@ type ApiKeyEntry struct {
 }
 
 // Config represents the global application configuration.
+// BillingSimulationConfig 缓存模拟计费配置
+//
+// 优先级：强制覆盖 > 随机倍率 > 固定倍率。
+// 所有倍率仅影响上报给客户端的 usage，不影响发给上游的请求内容。
+type BillingSimulationConfig struct {
+	Enabled                 bool    `json:"enabled"`
+	CacheHitRatio           float64 `json:"cacheHitRatio"`           // 0-1，标记多少比例的 input 为 cache_read
+	CacheCreationRatio      float64 `json:"cacheCreationRatio"`      // 0-1，标记多少比例为 cache_creation
+	MinTokensToTrigger      int     `json:"minTokensToTrigger"`      // 低于此 input 量不模拟
+	CacheTriggerProbability float64 `json:"cacheTriggerProbability"` // 0-1，每次请求按此概率触发
+	InputTokensMultiplier   float64 `json:"inputTokensMultiplier"`
+	OutputTokensMultiplier  float64 `json:"outputTokensMultiplier"`
+	RandomMultiplier        bool    `json:"randomMultiplier"`
+	InputMultiplierMin      float64 `json:"inputMultiplierMin"`
+	InputMultiplierMax      float64 `json:"inputMultiplierMax"`
+	OutputMultiplierMin     float64 `json:"outputMultiplierMin"`
+	OutputMultiplierMax     float64 `json:"outputMultiplierMax"`
+	ForceInputTokens        int     `json:"forceInputTokens"`        // >0 时写死该值
+	ForceOutputTokens       int     `json:"forceOutputTokens"`
+	ForceCacheReadTokens    int     `json:"forceCacheReadTokens"`
+	ForceCacheCreationTokens int    `json:"forceCacheCreationTokens"`
+}
+
+// CooldownSettings 账号冷却时长设置（单位：分钟）
+type CooldownSettings struct {
+	// RateLimitMinutes 429 / 配额错误的冷却时长，默认 60 分钟
+	RateLimitMinutes int `json:"rateLimitMinutes,omitempty"`
+	// ErrorStreakMinutes 连续 3 次普通错误的冷却时长，默认 1 分钟
+	ErrorStreakMinutes int `json:"errorStreakMinutes,omitempty"`
+	// AuthFailureMinutes 认证失败/封号的冷却时长，默认 1440 分钟（24 小时）
+	AuthFailureMinutes int `json:"authFailureMinutes,omitempty"`
+	// OverLimitMinutes 超额受限的冷却时长，默认 60 分钟
+	OverLimitMinutes int `json:"overLimitMinutes,omitempty"`
+}
+
+// 冷却时长默认值（分钟）
+const (
+	DefaultRateLimitCooldownMinutes   = 60
+	DefaultErrorStreakCooldownMinutes = 1
+	DefaultAuthFailureCooldownMinutes = 1440
+	DefaultOverLimitCooldownMinutes   = 60
+)
+
+// GetRateLimitCooldown 返回 429 冷却时长
+func (c CooldownSettings) GetRateLimitCooldown() time.Duration {
+	m := c.RateLimitMinutes
+	if m <= 0 || m > 10080 {
+		m = DefaultRateLimitCooldownMinutes
+	}
+	return time.Duration(m) * time.Minute
+}
+
+// GetErrorStreakCooldown 返回连续错误冷却时长
+func (c CooldownSettings) GetErrorStreakCooldown() time.Duration {
+	m := c.ErrorStreakMinutes
+	if m <= 0 || m > 10080 {
+		m = DefaultErrorStreakCooldownMinutes
+	}
+	return time.Duration(m) * time.Minute
+}
+
+// GetAuthFailureCooldown 返回认证失败冷却时长
+func (c CooldownSettings) GetAuthFailureCooldown() time.Duration {
+	m := c.AuthFailureMinutes
+	if m <= 0 || m > 10080 {
+		m = DefaultAuthFailureCooldownMinutes
+	}
+	return time.Duration(m) * time.Minute
+}
+
+// GetOverLimitCooldown 返回超额受限冷却时长
+func (c CooldownSettings) GetOverLimitCooldown() time.Duration {
+	m := c.OverLimitMinutes
+	if m <= 0 || m > 10080 {
+		m = DefaultOverLimitCooldownMinutes
+	}
+	return time.Duration(m) * time.Minute
+}
+
+// GetBillingSimulation 返回缓存模拟计费配置
+func GetBillingSimulation() BillingSimulationConfig {
+	cfgLock.RLock()
+	defer cfgLock.RUnlock()
+	if cfg == nil {
+		return BillingSimulationConfig{}
+	}
+	return cfg.BillingSimulation
+}
+
+// GetCooldownSettings 返回冷却设置
+func GetCooldownSettings() CooldownSettings {
+	cfgLock.RLock()
+	defer cfgLock.RUnlock()
+	if cfg == nil {
+		return CooldownSettings{}
+	}
+	return cfg.Cooldowns
+}
+
+// SetBillingSimulation 更新并持久化缓存模拟配置
+func SetBillingSimulation(value BillingSimulationConfig) error {
+	cfgLock.Lock()
+	defer cfgLock.Unlock()
+	if cfg == nil {
+		return nil
+	}
+	previous := cfg.BillingSimulation
+	cfg.BillingSimulation = value
+	if err := Save(); err != nil {
+		cfg.BillingSimulation = previous
+		return err
+	}
+	return nil
+}
+
+// SetCooldownSettings 更新并持久化冷却设置
+func SetCooldownSettings(value CooldownSettings) error {
+	cfgLock.Lock()
+	defer cfgLock.Unlock()
+	if cfg == nil {
+		return nil
+	}
+	previous := cfg.Cooldowns
+	cfg.Cooldowns = value
+	if err := Save(); err != nil {
+		cfg.Cooldowns = previous
+		return err
+	}
+	return nil
+}
+
 type Config struct {
 	// Server settings
 	Password      string        `json:"password"`          // Admin panel password
@@ -206,6 +337,14 @@ type Config struct {
 	//         "http://host:port",  "http://user:pass@host:port"
 	// Leave empty to connect directly.
 	ProxyURL string `json:"proxyURL,omitempty"`
+
+	// ===== 缓存模拟计费（移植自 kiro-rs）=====
+	// 在真实 usage 基础上按倍率/覆盖降报 token 数，用于降低下游计费。
+	// 与 promptCacheTracker 的真实缓存追踪叠加：cache_* 字段按 input 缩放比例同步缩放。
+	BillingSimulation BillingSimulationConfig `json:"billingSimulation,omitempty"`
+
+	// ===== 429 冷却设置（分钟）=====
+	Cooldowns CooldownSettings `json:"cooldowns,omitempty"`
 
 	// SanitizeClaudeCodePrompt is kept for backward-compatible JSON loading only.
 	// Migrated to FilterClaudeCode on first load. Do not use directly.
