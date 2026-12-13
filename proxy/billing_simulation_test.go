@@ -94,3 +94,26 @@ func TestDisabledPlanPassthrough(t *testing.T) {
 		t.Fatal("未启用时 cache usage 不应改动")
 	}
 }
+
+// TestCacheCreationDetailConsistent 验证一致性保护后，
+// cache_creation_input_tokens 与 5m/1h 明细之和保持一致（不出现明细大于总数）。
+func TestCacheCreationDetailConsistent(t *testing.T) {
+	usage := promptCacheUsage{
+		CacheReadInputTokens:       2000,
+		CacheCreationInputTokens:   1000,
+		CacheCreation5mInputTokens: 1000,
+	}
+	// 上报 input 只有 1500，强制触发一致性保护
+	plan := &billingPlan{enabled: true, inputRatio: 0.15, outputRatio: 1.0, minTokens: 0}
+	in, _, adj := plan.apply(10000, 10, usage)
+
+	if adj.CacheReadInputTokens+adj.CacheCreationInputTokens > in {
+		t.Fatalf("cache 之和应 <= 上报 input %d，实际 %d", in,
+			adj.CacheReadInputTokens+adj.CacheCreationInputTokens)
+	}
+	detailSum := adj.CacheCreation5mInputTokens + adj.CacheCreation1hInputTokens
+	if detailSum > adj.CacheCreationInputTokens {
+		t.Fatalf("5m+1h 明细之和 %d 不应超过 cache_creation 总数 %d",
+			detailSum, adj.CacheCreationInputTokens)
+	}
+}

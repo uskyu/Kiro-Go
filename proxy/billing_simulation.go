@@ -100,19 +100,21 @@ func (p *billingPlan) apply(inputTokens, outputTokens int, usage promptCacheUsag
 		adjusted.CacheCreation1hInputTokens = 0
 	}
 
-	// 一致性保护：两个 cache 之和不得超过上报 input
+	// 一致性保护：两个 cache 之和不得超过上报 input。
+	// 按同一比例整体缩减，并同步缩减 5m/1h 明细，否则会出现
+	// cache_creation_input_tokens=479 而 ephemeral_5m=564 这种自相矛盾。
 	total := adjusted.CacheReadInputTokens + adjusted.CacheCreationInputTokens
-	if total > reportedInput {
-		excess := total - reportedInput
-		if adjusted.CacheReadInputTokens >= excess {
-			adjusted.CacheReadInputTokens -= excess
-		} else {
-			rest := excess - adjusted.CacheReadInputTokens
-			adjusted.CacheReadInputTokens = 0
-			adjusted.CacheCreationInputTokens -= rest
-			if adjusted.CacheCreationInputTokens < 0 {
-				adjusted.CacheCreationInputTokens = 0
-			}
+	if total > reportedInput && total > 0 {
+		ratio := float64(reportedInput) / float64(total)
+		adjusted.CacheReadInputTokens = int(float64(adjusted.CacheReadInputTokens) * ratio)
+		adjusted.CacheCreationInputTokens = int(float64(adjusted.CacheCreationInputTokens) * ratio)
+		adjusted.CacheCreation5mInputTokens = int(float64(adjusted.CacheCreation5mInputTokens) * ratio)
+		adjusted.CacheCreation1hInputTokens = int(float64(adjusted.CacheCreation1hInputTokens) * ratio)
+		// 舍入误差可能导致明细之和略超总数，再兜一次
+		detail := adjusted.CacheCreation5mInputTokens + adjusted.CacheCreation1hInputTokens
+		if detail > adjusted.CacheCreationInputTokens {
+			adjusted.CacheCreation5mInputTokens = adjusted.CacheCreationInputTokens
+			adjusted.CacheCreation1hInputTokens = 0
 		}
 	}
 
