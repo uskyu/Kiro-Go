@@ -1,6 +1,9 @@
 package proxy
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestAccountFailureClassifiers(t *testing.T) {
 	tests := []struct {
@@ -19,5 +22,16 @@ func TestAccountFailureClassifiers(t *testing.T) {
 		if !tc.fn(tc.msg) {
 			t.Fatalf("%s classifier did not match %q", tc.name, tc.msg)
 		}
+	}
+}
+
+func TestIsStreamIntegrityErrorIncludesEmptyStreams(t *testing.T) {
+	for _, err := range []error{errUpstreamTruncatedResponse, errEmptyKiroStream, errIncompleteKiroToolInput} {
+		if !isStreamIntegrityError(err) {
+			t.Fatalf("%v must be treated as an upstream stream failure, not an account fault", err)
+		}
+	}
+	if isStreamIntegrityError(context.DeadlineExceeded) {
+		t.Fatal("transport deadline must not be classified as stream integrity error")
 	}
 }

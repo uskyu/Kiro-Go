@@ -320,11 +320,17 @@ func TestInitKiroHttpClientKeepsShortRestTimeout(t *testing.T) {
 	streamClient := kiroHttpStore.Load()
 	restClient := kiroRestHttpStore.Load()
 
-	if streamClient.Timeout != 5*time.Minute {
-		t.Fatalf("expected streaming timeout to be 5m, got %s", streamClient.Timeout)
+	if streamClient.Timeout != streamRequestTimeout {
+		t.Fatalf("expected streaming timeout to be %s, got %s", streamRequestTimeout, streamClient.Timeout)
 	}
 	if restClient.Timeout != 30*time.Second {
 		t.Fatalf("expected REST timeout to stay 30s, got %s", restClient.Timeout)
+	}
+}
+
+func TestStreamRequestTimeoutAllowsLongStreams(t *testing.T) {
+	if streamRequestTimeout < 15*time.Minute {
+		t.Fatalf("streaming timeout %s is too short for long Opus streams", streamRequestTimeout)
 	}
 }
 
@@ -912,5 +918,57 @@ func kiroStreamTestResponse(body io.Reader) *http.Response {
 		StatusCode: http.StatusOK,
 		Body:       io.NopCloser(body),
 		Header:     make(http.Header),
+	}
+}
+
+func TestCallKiroAPIStopsRetryingAfterUpstreamBadRequest(t *testing.T) {
+	installKiroRetryTestEndpoints(t)
+
+	var calls int
+	installKiroStreamTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(`{"message":"Image format is not supported.","reason":"REQUEST_BODY_INVALID"}`)),
+			Header:     make(http.Header),
+		}, nil
+	}))
+
+	err := CallKiroAPI(newKiroRetryTestOAuthAccount(), newKiroRetryTestPayload(), &KiroStreamCallback{})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !isUpstreamRequestRejected(err) {
+		t.Fatalf("expected a deterministic request rejection error, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("HTTP 400 must not be retried across endpoints, calls=%d", calls)
+	}
+}
+
+func TestCallKiroAPIRetriesTransientServerErrorAcrossEndpoints(t *testing.T) {
+	installKiroRetryTestEndpoints(t)
+
+	var calls int
+	installKiroStreamTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Body:       io.NopCloser(strings.NewReader(`{"message":"unexpected error"}`)),
+				Header:     make(http.Header),
+			}, nil
+		}
+		return kiroStreamTestResponse(bytes.NewReader(awsEventStreamFrame(t,
+			"assistantResponseEvent", map[string]interface{}{"content": "ok"}))), nil
+	}))
+	installKiroRetryWait(t, func(time.Duration) {})
+
+	err := CallKiroAPI(newKiroRetryTestOAuthAccount(), newKiroRetryTestPayload(), &KiroStreamCallback{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected endpoint fallback after 500, calls=%d", calls)
 	}
 }

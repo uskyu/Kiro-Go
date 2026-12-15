@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"kiro-go/auth"
 	"kiro-go/config"
@@ -613,4 +614,42 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
+}
+
+func TestRefreshAccountInfoDoesNotDisableOnTimeoutWith403LikeArn(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := config.Init(configPath); err != nil {
+		t.Fatalf("init config: %v", err)
+	}
+	account := config.Account{
+		ID:          "acct-403-timeout",
+		Email:       "timeout@example.com",
+		AccessToken: "access-token",
+		ProfileArn:  "arn:aws:codewhisperer:us-east-1:123403000000:profile/test",
+		Region:      "us-east-1",
+		Enabled:     true,
+	}
+	if err := config.AddAccount(account); err != nil {
+		t.Fatalf("add account: %v", err)
+	}
+
+	kiroRestHttpStore.Store(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}),
+	})
+	t.Cleanup(func() { InitKiroHttpClient("") })
+
+	requestAccount := account
+	if _, err := RefreshAccountInfo(&requestAccount); err == nil {
+		t.Fatal("expected timeout error")
+	}
+	accounts := config.GetAccounts()
+	if len(accounts) != 1 {
+		t.Fatalf("expected one account, got %d", len(accounts))
+	}
+	if !accounts[0].Enabled || accounts[0].BanStatus != "" {
+		t.Fatalf("timeout with 403-like ARN must not disable account: enabled=%v banStatus=%q",
+			accounts[0].Enabled, accounts[0].BanStatus)
+	}
 }

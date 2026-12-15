@@ -1,7 +1,6 @@
 {
   "login.title": "Đăng nhập",
   "login.subtitle": "Nhập mật khẩu quản trị để tiếp tục",
-
   "login.password": "Mật khẩu quản trị",
   "login.passwordPlaceholder": "Nhập mật khẩu",
   "login.submit": "Đăng nhập",
@@ -516,7 +515,6 @@
   "errors.typeOverage": "Vượt hạn",
   "errors.typeProfile": "Hồ sơ",
   "errors.typeUnknown": "Không xác định",
-
   "tabs.cooling": "Hạ nhiệt & Tính phí",
   "cooldowns.settingsTitle": "Thời gian hạ nhiệt",
   "cooldowns.settingsHint": "Tất cả thời gian tính bằng phút, phạm vi 0–10080 (tối đa 7 ngày). Thay đổi có hiệu lực ngay sau khi lưu.",
@@ -567,6 +565,9 @@
   "billing.outputMultiplier": "Bội số token đầu ra (%)",
   "billing.cacheTitle": "Tỷ lệ bộ nhớ đệm",
   "billing.cacheHint": "Cấu hình tỷ lệ trúng/tạo bộ nhớ đệm mô phỏng và điều kiện kích hoạt. Tổng tỷ lệ trúng và tạo không được vượt quá 100%.",
+  "billing.useUpstreamCache": "Dùng phân bố bộ nhớ đệm từ upstream (tắt = ép theo tỷ lệ ở trên)",
+  "billing.downgrade1hTo5m": "Gộp tạo bộ nhớ đệm 1h vào 5m (rẻ hơn khoảng 60%)",
+  "billing.cacheFlagsHint": "Khi tắt phân bố bộ nhớ đệm từ upstream, cache_read/cache_creation thực tế bị bỏ qua và input báo cáo được chia đúng theo tỷ lệ ở trên, giúp phần lớn input được tính theo giá đọc bộ nhớ đệm rẻ hơn.",
   "billing.cacheHitRatio": "Tỷ lệ trúng bộ nhớ đệm (%)",
   "billing.cacheCreationRatio": "Tỷ lệ tạo bộ nhớ đệm (%)",
   "billing.cacheTriggerProbability": "Xác suất kích hoạt mỗi yêu cầu (%)",

@@ -206,6 +206,9 @@ func (h *Handler) callUpstreamForWebSearch(ctx context.Context, req *ClaudeReque
 			}
 			lastErr = err
 			excluded[account.ID] = true
+			if isUpstreamRequestRejected(err) {
+				break
+			}
 			h.handleAccountFailure(account, err)
 			continue
 		}

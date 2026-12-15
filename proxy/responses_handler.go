@@ -195,6 +195,9 @@ func (h *Handler) handleResponsesNonStream(
 			}
 			lastErr = err
 			excluded[account.ID] = true
+			if isUpstreamRequestRejected(err) {
+				break
+			}
 			// Integrity failures are upstream hiccups, not account faults.
 			if !isStreamIntegrityError(err) {
 				h.handleAccountFailure(account, err)
@@ -239,7 +242,13 @@ func (h *Handler) handleResponsesNonStream(
 		return
 	}
 	h.recordFailureWithDetails("responses", model, "", lastErr)
-	h.sendOpenAIError(w, 500, "server_error", lastErr.Error())
+	status := 500
+	errType := "server_error"
+	if isUpstreamRequestRejected(lastErr) {
+		status = 400
+		errType = "invalid_request_error"
+	}
+	h.sendOpenAIError(w, status, errType, lastErr.Error())
 }
 
 func mapResponsesCompletion(reason string) (status, incompleteReason string) {
@@ -548,6 +557,9 @@ func (h *Handler) handleResponsesStream(
 			if !responseStarted {
 				lastErr = err
 				excluded[account.ID] = true
+				if isUpstreamRequestRejected(err) {
+					break
+				}
 				// Integrity failures are upstream hiccups, not account faults.
 				if !isStreamIntegrityError(err) {
 					h.handleAccountFailure(account, err)

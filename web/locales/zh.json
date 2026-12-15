@@ -1,7 +1,6 @@
 {
   "login.title": "登录",
   "login.subtitle": "请输入管理密码以继续",
-
   "login.password": "管理密码",
   "login.passwordPlaceholder": "输入密码",
   "login.submit": "登录",
@@ -516,7 +515,6 @@
   "errors.typeOverage": "超额",
   "errors.typeProfile": "配置",
   "errors.typeUnknown": "未知",
-
   "tabs.cooling": "冷却与计费",
   "cooldowns.settingsTitle": "冷却时长设置",
   "cooldowns.settingsHint": "所有时长均以分钟为单位，可设置范围 0~10080（最长 7 天）。保存后立即生效。",
@@ -567,6 +565,9 @@
   "billing.outputMultiplier": "输出 Tokens 倍率（%）",
   "billing.cacheTitle": "缓存比例",
   "billing.cacheHint": "设置模拟缓存命中/创建的比例与触发条件；命中与创建比例之和不能超过 100%。",
+  "billing.useUpstreamCache": "沿用上游缓存分布（关闭则按上方比例强制生成）",
+  "billing.downgrade1hTo5m": "1h 缓存创建并入 5m（省 60% 单价）",
+  "billing.cacheFlagsHint": "关闭「沿用上游缓存分布」后，忽略真实 cache_read/cache_creation，完全按上面的比例拆分上报 input，可把大量输入标成低单价的缓存读取。",
   "billing.cacheHitRatio": "缓存命中比例（%）",
   "billing.cacheCreationRatio": "缓存创建比例（%）",
   "billing.cacheTriggerProbability": "每次请求触发概率（%）",

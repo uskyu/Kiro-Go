@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"kiro-go/config"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -2068,24 +2069,18 @@ func parseDataURL(url string) *KiroImage {
 }
 
 func parseBase64Image(data, format string) *KiroImage {
-	format = strings.ToLower(format)
-	if format == "jpg" {
-		format = "jpeg"
+	decoded := decodeBase64Image(data)
+	if decoded == nil {
+		return nil
 	}
 
-	// 验证 base64
-	if _, err := base64.StdEncoding.DecodeString(data); err != nil {
-		if _, errRaw := base64.RawStdEncoding.DecodeString(data); errRaw != nil {
-			if _, errURL := base64.URLEncoding.DecodeString(data); errURL != nil {
-				if _, errRawURL := base64.RawURLEncoding.DecodeString(data); errRawURL != nil {
-					return nil
-				}
-			}
-		}
-	}
-
-	if format == "" {
-		format = "png"
+	// 以上游实际接受的字节格式为准（png/jpeg/gif/webp）。
+	// 上游会校验声明的媒体类型与文件头是否一致（IMAGE_MIME_MISMATCH），
+	// 并拒绝 bmp/tiff/ico/svg 等格式（Image format is not supported）。
+	if sniffed := sniffImageFormat(decoded); sniffed != "" {
+		format = sniffed
+	} else {
+		return nil
 	}
 
 	return &KiroImage{
@@ -2094,6 +2089,143 @@ func parseBase64Image(data, format string) *KiroImage {
 			Bytes string `json:"bytes"`
 		}{Bytes: data},
 	}
+}
+
+// decodeBase64Image 解码标准/无填充/URL 变体的 base64 图片数据。
+func decodeBase64Image(data string) []byte {
+	data = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(data, "\n", ""), "\r", ""))
+	if b, err := base64.StdEncoding.DecodeString(data); err == nil {
+		return b
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(data); err == nil {
+		return b
+	}
+	if b, err := base64.URLEncoding.DecodeString(data); err == nil {
+		return b
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(data); err == nil {
+		return b
+	}
+	return nil
+}
+
+func sniffImageFormat(decoded []byte) string {
+	switch http.DetectContentType(decoded) {
+	case "image/png":
+		return "png"
+	case "image/jpeg":
+		return "jpeg"
+	case "image/gif":
+		return "gif"
+	case "image/webp":
+		return "webp"
+	default:
+		return ""
+	}
+}
+
+// validateClaudeImageBlocks 在转发前拒绝上游不支持的图片格式，
+// 避免把必然失败的请求发到上游并触发 "Image format is not supported."。
+func validateClaudeImageBlocks(req *ClaudeRequest) string {
+	for _, msg := range req.Messages {
+		if strings.TrimSpace(msg.Role) != "user" {
+			continue
+		}
+		for _, block := range contentBlocksAsMaps(msg.Content) {
+			blockType, _ := block["type"].(string)
+			switch blockType {
+			case "image", "image_url", "input_image":
+				if errMsg := validateImageBlockFormat(block); errMsg != "" {
+					return errMsg
+				}
+			case "tool_result":
+				for _, inner := range contentBlocksAsMaps(block["content"]) {
+					innerType, _ := inner["type"].(string)
+					if innerType == "image" || innerType == "image_url" || innerType == "input_image" {
+						if errMsg := validateImageBlockFormat(inner); errMsg != "" {
+							return errMsg
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// validateOpenAIImageBlocks 同 validateClaudeImageBlocks，用于 OpenAI 格式请求。
+func validateOpenAIImageBlocks(req *OpenAIRequest) string {
+	for _, msg := range req.Messages {
+		if msg.Role != "user" && msg.Role != "tool" {
+			continue
+		}
+		for _, block := range contentBlocksAsMaps(msg.Content) {
+			blockType, _ := block["type"].(string)
+			if blockType == "image" || blockType == "image_url" || blockType == "input_image" ||
+				blockType == "file" || blockType == "input_file" {
+				if errMsg := validateImageBlockFormat(block); errMsg != "" {
+					return errMsg
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// validateImageBlockFormat 校验图片块内联的 base64 是否为上游支持的格式。
+// 无法定位内联数据（例如纯 URL）时返回空串，由上游继续处理。
+func validateImageBlockFormat(block map[string]interface{}) string {
+	data := inlineImageData(block)
+	if data == "" {
+		return ""
+	}
+	if strings.HasPrefix(data, "data:") {
+		if idx := strings.Index(data, ","); idx >= 0 {
+			data = data[idx+1:]
+		}
+	}
+	decoded := decodeBase64Image(data)
+	if decoded == nil {
+		return "invalid image data: expected base64-encoded png, jpeg, gif or webp"
+	}
+	if sniffImageFormat(decoded) == "" {
+		return "unsupported image format: only png, jpeg, gif and webp images are supported"
+	}
+	return ""
+}
+
+func inlineImageData(block map[string]interface{}) string {
+	if source, ok := block["source"].(map[string]interface{}); ok {
+		if data, ok := source["data"].(string); ok && data != "" {
+			return data
+		}
+		if url, ok := source["url"].(string); ok && url != "" {
+			return url
+		}
+	}
+	if data, ok := block["data"].(string); ok && data != "" {
+		return data
+	}
+	if raw, ok := block["image_url"]; ok {
+		switch v := raw.(type) {
+		case string:
+			return v
+		case map[string]interface{}:
+			if u, ok := v["url"].(string); ok {
+				return u
+			}
+		}
+	}
+	if data, ok := block["image_base64"].(string); ok && data != "" {
+		return data
+	}
+	if data, ok := block["b64_json"].(string); ok && data != "" {
+		return data
+	}
+	if fileObj, ok := block["file"].(map[string]interface{}); ok {
+		return inlineImageData(fileObj)
+	}
+	return ""
 }
 
 func convertOpenAITools(tools []OpenAITool) []KiroToolWrapper {

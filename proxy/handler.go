@@ -138,6 +138,9 @@ func validateClaudeRequestShape(req *ClaudeRequest) string {
 	if msg := validateClaudeThinkingConfig(req.Thinking, req.MaxTokens); msg != "" {
 		return msg
 	}
+	if msg := validateClaudeImageBlocks(req); msg != "" {
+		return msg
+	}
 
 	hasUserContext := false
 	lastRole := ""
@@ -238,6 +241,9 @@ func resolveClaudeThinkingResponseOptions(thinking *ClaudeThinkingConfig, defaul
 func validateOpenAIRequestShape(req *OpenAIRequest) string {
 	if len(req.Messages) == 0 {
 		return "messages must not be empty"
+	}
+	if msg := validateOpenAIImageBlocks(req); msg != "" {
+		return msg
 	}
 
 	hasNonSystem := false
@@ -1324,6 +1330,11 @@ func (h *Handler) handleClaudeStream(ctx context.Context, w http.ResponseWriter,
 			}
 			lastErr = err
 			excluded[account.ID] = true
+			// Deterministic upstream request rejection (HTTP 400): retrying another
+			// account or endpoint cannot succeed and only multiplies upstream calls.
+			if isUpstreamRequestRejected(err) {
+				break
+			}
 			if !isStreamIntegrityError(err) {
 				h.handleAccountFailure(account, err)
 			}
@@ -1623,6 +1634,9 @@ func (h *Handler) handleClaudeNonStream(ctx context.Context, w http.ResponseWrit
 			}
 			lastErr = err
 			excluded[account.ID] = true
+			if isUpstreamRequestRejected(err) {
+				break
+			}
 			if !isStreamIntegrityError(err) {
 				h.handleAccountFailure(account, err)
 			}
@@ -1694,7 +1708,13 @@ func (h *Handler) handleClaudeNonStream(ctx context.Context, w http.ResponseWrit
 	}
 
 	h.recordFailureWithDetails("claude", model, "", lastErr)
-	h.sendClaudeError(w, 500, "api_error", lastErr.Error())
+	status := 500
+	errType := "api_error"
+	if isUpstreamRequestRejected(lastErr) {
+		status = 400
+		errType = "invalid_request_error"
+	}
+	h.sendClaudeError(w, status, errType, lastErr.Error())
 }
 
 func (h *Handler) sendClaudeError(w http.ResponseWriter, status int, errType, message string) {
@@ -2110,6 +2130,9 @@ func (h *Handler) handleOpenAIStream(ctx context.Context, w http.ResponseWriter,
 			}
 			lastErr = err
 			excluded[account.ID] = true
+			if isUpstreamRequestRejected(err) {
+				break
+			}
 			// Integrity failures are upstream hiccups, not account faults.
 			if !isStreamIntegrityError(err) {
 				h.handleAccountFailure(account, err)
@@ -2253,6 +2276,9 @@ func (h *Handler) handleOpenAINonStream(ctx context.Context, w http.ResponseWrit
 			}
 			lastErr = err
 			excluded[account.ID] = true
+			if isUpstreamRequestRejected(err) {
+				break
+			}
 			// Integrity failures are upstream hiccups, not account faults.
 			if !isStreamIntegrityError(err) {
 				h.handleAccountFailure(account, err)
@@ -2292,7 +2318,13 @@ func (h *Handler) handleOpenAINonStream(ctx context.Context, w http.ResponseWrit
 	}
 
 	h.recordFailureWithDetails("openai", model, "", lastErr)
-	h.sendOpenAIError(w, 500, "server_error", lastErr.Error())
+	status := 500
+	errType := "server_error"
+	if isUpstreamRequestRejected(lastErr) {
+		status = 400
+		errType = "invalid_request_error"
+	}
+	h.sendOpenAIError(w, status, errType, lastErr.Error())
 }
 
 func (h *Handler) sendOpenAIError(w http.ResponseWriter, status int, errType, message string) {
@@ -4268,8 +4300,8 @@ func (h *Handler) apiRefreshAccount(w http.ResponseWriter, r *http.Request, id s
 			return
 		}
 
-		// 如果是 403/401，说明 token 无效，尝试刷新后重试
-		if strings.Contains(errMsg, "403") || strings.Contains(errMsg, "401") || strings.Contains(errMsg, "invalid") || strings.Contains(errMsg, "expired") {
+		// 如果是明确的 401/403 认证错误，说明 token 无效，尝试刷新后重试
+		if isRestAuthError(err) {
 			if refreshErr := refreshTokenIfNeeded(); refreshErr == nil {
 				// 重试
 				info, err = RefreshAccountInfo(account)

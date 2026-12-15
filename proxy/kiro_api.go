@@ -26,6 +26,43 @@ const (
 
 var profileArnResolutionCooldowns sync.Map
 
+// restHTTPStatusError carries the HTTP status returned by a Kiro REST API.
+// Using a typed error prevents network errors whose URLs contain digits
+// (e.g. profile ARN "403") from being misclassified as auth failures.
+type restHTTPStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *restHTTPStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Body)
+}
+
+// isRestAuthError reports whether err is an explicit upstream authentication
+// rejection. Only typed HTTP 401/403 responses or explicit body markers count;
+// arbitrary error strings (URLs, timeouts) are never treated as auth failures.
+func isRestAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *restHTTPStatusError
+	if errors.As(err, &statusErr) {
+		if statusErr.StatusCode == http.StatusUnauthorized || statusErr.StatusCode == http.StatusForbidden {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"invalid_grant", "invalid grant", "invalid_token", "invalid token",
+		"token expired", "token has expired", "unauthorized", "bad credentials",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	kiroRegionPattern  = regexp.MustCompile(`^[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+$`)
 	kiroAccountPattern = regexp.MustCompile(`^[0-9]{12}$`)
@@ -173,7 +210,7 @@ func GetUsageLimits(account *config.Account) (*UsageLimitsResponse, error) {
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, &restHTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
 	var result UsageLimitsResponse
@@ -682,8 +719,7 @@ func RefreshAccountInfo(account *config.Account) (*config.AccountInfo, error) {
 			}
 
 			return nil, fmt.Errorf("Account suspended: %w", err)
-		} else if strings.Contains(errMsg, "403") || strings.Contains(errMsg, "401") ||
-			strings.Contains(errMsg, "invalid") || strings.Contains(errMsg, "expired") {
+		} else if isRestAuthError(err) {
 			// Token 相关错误，可能需要重新认证
 			logger.Warnf("[RefreshAccountInfo] Authentication error for %s: %v", account.Email, err)
 

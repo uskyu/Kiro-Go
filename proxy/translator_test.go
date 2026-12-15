@@ -724,3 +724,59 @@ func TestOpenAIToolResultImageCarriedWhenFollowedByUser(t *testing.T) {
 		t.Fatalf("tool image should not leak into a later user message, got %d on current", len(cur.Images))
 	}
 }
+
+func TestParseBase64ImageSniffsActualFormat(t *testing.T) {
+	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	// 声明成 jpeg 但实际是 png：必须按嗅探结果上报 png，避免 IMAGE_MIME_MISMATCH。
+	img := parseBase64Image(pngData, "jpeg")
+	if img == nil || img.Format != "png" {
+		t.Fatalf("expected sniffed png format, got %+v", img)
+	}
+	// bmp 不被上游支持，必须被拒绝而不是发出去。
+	const bmpData = "Qk1GAAAAAAAAADYAAAAoAAAAAgAAAAIAAAABABgAAAAAABAAAADEDgAAxA4AAAAAAAAAAAAAAAD/AAD/AAAAAP8AAP8AAA=="
+	if img := parseBase64Image(bmpData, "bmp"); img != nil {
+		t.Fatalf("bmp image must be rejected, got %+v", img)
+	}
+}
+
+func TestValidateClaudeRequestShapeRejectsUnsupportedImageFormat(t *testing.T) {
+	const bmpData = "Qk1GAAAAAAAAADYAAAAoAAAAAgAAAAIAAAABABgAAAAAABAAAADEDgAAxA4AAAAAAAAAAAAAAAD/AAD/AAAAAP8AAP8AAA=="
+	req := &ClaudeRequest{
+		Model: "claude-haiku-4.5",
+		Messages: []ClaudeMessage{{
+			Role: "user",
+			Content: []interface{}{map[string]interface{}{
+				"type": "image",
+				"source": map[string]interface{}{
+					"type":       "base64",
+					"media_type": "image/bmp",
+					"data":       bmpData,
+				},
+			}},
+		}},
+	}
+	if msg := validateClaudeRequestShape(req); msg == "" {
+		t.Fatal("expected unsupported image format to be rejected before upstream call")
+	}
+}
+
+func TestValidateClaudeRequestShapeAcceptsSupportedImage(t *testing.T) {
+	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	req := &ClaudeRequest{
+		Model: "claude-haiku-4.5",
+		Messages: []ClaudeMessage{{
+			Role: "user",
+			Content: []interface{}{map[string]interface{}{
+				"type": "image",
+				"source": map[string]interface{}{
+					"type":       "base64",
+					"media_type": "image/png",
+					"data":       pngData,
+				},
+			}},
+		}},
+	}
+	if msg := validateClaudeRequestShape(req); msg != "" {
+		t.Fatalf("valid png image should pass, got %q", msg)
+	}
+}

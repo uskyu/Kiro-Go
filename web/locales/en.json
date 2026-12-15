@@ -1,7 +1,6 @@
 {
   "login.title": "Sign in",
   "login.subtitle": "Enter admin password to continue",
-
   "login.password": "Admin Password",
   "login.passwordPlaceholder": "Enter password",
   "login.submit": "Login",
@@ -516,7 +515,6 @@
   "errors.typeOverage": "Overage",
   "errors.typeProfile": "Profile",
   "errors.typeUnknown": "Unknown",
-
   "tabs.cooling": "Cooldown & Billing",
   "cooldowns.settingsTitle": "Cooldown Durations",
   "cooldowns.settingsHint": "All durations are in minutes, allowed range 0–10080 (up to 7 days). Changes take effect immediately after saving.",
@@ -567,6 +565,9 @@
   "billing.outputMultiplier": "Output token multiplier (%)",
   "billing.cacheTitle": "Cache Ratios",
   "billing.cacheHint": "Configure the simulated cache hit/creation ratios and trigger conditions. Hit and creation ratios must not exceed 100% combined.",
+  "billing.useUpstreamCache": "Use upstream cache distribution (off = force the ratios above)",
+  "billing.downgrade1hTo5m": "Merge 1h cache creation into 5m (about 60% cheaper)",
+  "billing.cacheFlagsHint": "When upstream cache distribution is disabled, real cache_read/cache_creation are ignored and reported input is split strictly by the ratios above, letting most input be billed at the cheaper cache-read price.",
   "billing.cacheHitRatio": "Cache hit ratio (%)",
   "billing.cacheCreationRatio": "Cache creation ratio (%)",
   "billing.cacheTriggerProbability": "Trigger probability per request (%)",

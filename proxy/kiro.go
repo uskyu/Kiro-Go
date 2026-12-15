@@ -32,7 +32,35 @@ const (
 	streamRetryBackoff           = 700 * time.Millisecond
 	maxStreamAttemptsPerEndpoint = 2
 	maxEventStreamMessageSize    = 16 * 1024 * 1024
+	// streamRequestTimeout bounds a whole streaming response. 5 minutes cut off
+	// legitimate long thinking streams (production saw context deadline exceeded
+	// while reading body exactly every 5 min); long Opus turns can run much longer.
+	streamRequestTimeout = 30 * time.Minute
 )
+
+// upstreamHTTPStatusError carries the non-200 HTTP status returned by a Kiro
+// endpoint so callers can distinguish deterministic request rejections (400)
+// from transient endpoint failures without parsing error strings.
+type upstreamHTTPStatusError struct {
+	Endpoint   string
+	StatusCode int
+	Body       string
+}
+
+func (e *upstreamHTTPStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d from %s: %s", e.StatusCode, e.Endpoint, e.Body)
+}
+
+// isUpstreamRequestRejected reports whether the upstream deterministically
+// rejected the request body (HTTP 400). Retrying the same payload on another
+// endpoint or account cannot succeed and only multiplies upstream calls.
+func isUpstreamRequestRejected(err error) bool {
+	var statusErr *upstreamHTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusBadRequest
+	}
+	return false
+}
 
 var (
 	errEmptyKiroStream         = errors.New("upstream stream ended before any output")
@@ -102,7 +130,7 @@ func GetClientForProxy(proxyURL string) *http.Client {
 		return cached.(*http.Client)
 	}
 	client := &http.Client{
-		Timeout:   5 * time.Minute,
+		Timeout:   streamRequestTimeout,
 		Transport: buildKiroTransport(proxyURL),
 	}
 	proxyClientCache.Store(proxyURL, client)
@@ -160,7 +188,7 @@ func buildKiroTransport(proxyURL string) *http.Transport {
 // InitKiroHttpClient initializes (or reinitializes) the HTTP clients used for Kiro API requests.
 func InitKiroHttpClient(proxyURL string) {
 	client := &http.Client{
-		Timeout:   5 * time.Minute,
+		Timeout:   streamRequestTimeout,
 		Transport: buildKiroTransport(proxyURL),
 	}
 	kiroHttpStore.Store(client)
@@ -479,12 +507,17 @@ endpointLoop:
 			if resp.StatusCode != 200 {
 				errBody, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
-				lastErr = fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, ep.Name, string(errBody))
-				// Authentication errors and payment errors are not retried across endpoints.
-				if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 402 {
-					return lastErr
+				lastErr = &upstreamHTTPStatusError{
+					Endpoint:   ep.Name,
+					StatusCode: resp.StatusCode,
+					Body:       string(errBody),
 				}
 				logger.Warnf("[KiroAPI] Endpoint %s error: %v", ep.Name, lastErr)
+				// Authentication, payment, and deterministic bad-request errors are not
+				// retried across endpoints.
+				if resp.StatusCode == 400 || resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 402 {
+					return lastErr
+				}
 				continue endpointLoop
 			}
 

@@ -1756,7 +1756,9 @@
     forceInputTokens: 0,
     forceOutputTokens: 0,
     forceCacheReadTokens: 0,
-    forceCacheCreationTokens: 0
+    forceCacheCreationTokens: 0,
+    useUpstreamCache: true,
+    downgrade1hTo5m: true
   });
   const BILLING_PERCENT_IDS = [
     'billingInputMin',
@@ -1776,7 +1778,7 @@
     'billingForceCacheRead',
     'billingForceCacheCreation'
   ];
-  const BILLING_ALL_INPUT_IDS = ['billingEnabled', 'billingRandomMultiplier'].concat(BILLING_PERCENT_IDS, BILLING_INTEGER_IDS);
+  const BILLING_ALL_INPUT_IDS = ['billingEnabled', 'billingRandomMultiplier', 'billingUseUpstreamCache', 'billingDowngrade1hTo5m'].concat(BILLING_PERCENT_IDS, BILLING_INTEGER_IDS);
 
   function readNumberValue(id) {
     const el = $(id);
@@ -2029,7 +2031,9 @@
       forceInputTokens: numberOr('forceInputTokens', BILLING_DEFAULT_CONFIG.forceInputTokens),
       forceOutputTokens: numberOr('forceOutputTokens', BILLING_DEFAULT_CONFIG.forceOutputTokens),
       forceCacheReadTokens: numberOr('forceCacheReadTokens', BILLING_DEFAULT_CONFIG.forceCacheReadTokens),
-      forceCacheCreationTokens: numberOr('forceCacheCreationTokens', BILLING_DEFAULT_CONFIG.forceCacheCreationTokens)
+      forceCacheCreationTokens: numberOr('forceCacheCreationTokens', BILLING_DEFAULT_CONFIG.forceCacheCreationTokens),
+      useUpstreamCache: src.useUpstreamCache !== false,
+      downgrade1hTo5m: src.downgrade1hTo5m !== false
     };
   }
   function applyBillingConfig(config) {
@@ -2044,6 +2048,8 @@
     };
     setChecked('billingEnabled', normalized.enabled);
     setChecked('billingRandomMultiplier', normalized.randomMultiplier);
+    setChecked('billingUseUpstreamCache', normalized.useUpstreamCache);
+    setChecked('billingDowngrade1hTo5m', normalized.downgrade1hTo5m);
     setValue('billingForceInput', normalized.forceInputTokens);
     setValue('billingForceOutput', normalized.forceOutputTokens);
     setValue('billingForceCacheRead', normalized.forceCacheReadTokens);
@@ -2158,7 +2164,9 @@
       forceInputTokens: readNumberValue('billingForceInput'),
       forceOutputTokens: readNumberValue('billingForceOutput'),
       forceCacheReadTokens: readNumberValue('billingForceCacheRead'),
-      forceCacheCreationTokens: readNumberValue('billingForceCacheCreation')
+      forceCacheCreationTokens: readNumberValue('billingForceCacheCreation'),
+      useUpstreamCache: !!($('billingUseUpstreamCache') && $('billingUseUpstreamCache').checked),
+      downgrade1hTo5m: !!($('billingDowngrade1hTo5m') && $('billingDowngrade1hTo5m').checked)
     };
   }
   async function loadBillingConfig() {

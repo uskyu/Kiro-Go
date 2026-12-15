@@ -585,6 +585,19 @@
               </div>
             </div>
             <small data-i18n="billing.cacheHint"></small>
+            <div class="flex flex-wrap" style="gap: 1rem; margin-top: 0.75rem;">
+              <label class="flex items-center gap-2">
+                <span class="switch"><input type="checkbox" id="billingUseUpstreamCache" /><span
+                    class="slider"></span></span>
+                <span data-i18n="billing.useUpstreamCache"></span>
+              </label>
+              <label class="flex items-center gap-2">
+                <span class="switch"><input type="checkbox" id="billingDowngrade1hTo5m" /><span
+                    class="slider"></span></span>
+                <span data-i18n="billing.downgrade1hTo5m"></span>
+              </label>
+            </div>
+            <small data-i18n="billing.cacheFlagsHint"></small>
           </div>
 
           <p id="billingValidation" class="danger-text text-sm hidden" role="alert"></p>
