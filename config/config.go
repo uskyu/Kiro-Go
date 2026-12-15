@@ -193,6 +193,12 @@ type BillingSimulationConfig struct {
 	ForceCacheReadTokens     int     `json:"forceCacheReadTokens"`
 	ForceCacheCreationTokens int     `json:"forceCacheCreationTokens"`
 
+	// UseUpstreamCache 是否优先采用上游/本地 tracker 给出的真实缓存分布。
+	//   true（默认）：真实 cache_read/cache_creation 按缩放比例透传
+	//   false：忽略真实分布，完全按下面的 cacheHitRatio/cacheCreationRatio 生成，
+	//          适合「强制把输入标成缓存读以压低单价」的场景
+	UseUpstreamCache *bool `json:"useUpstreamCache,omitempty"`
+
 	// Downgrade1hTo5m 把 1h 缓存创建并入 5m。
 	// 1h 单价通常比 5m 贵约 60%，而缓存本身是虚拟的，没有真实 TTL 差异。
 	// nil（未配置）时默认 true。

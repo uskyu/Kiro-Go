@@ -24,6 +24,8 @@ type billingPlan struct {
 	minTokens          int
 	// downgrade1hTo5m 把 1h 缓存创建并入 5m（1h 单价更贵）
 	downgrade1hTo5m bool
+	// useUpstreamCache 为 false 时忽略真实缓存分布，按比例强制生成
+	useUpstreamCache bool
 }
 
 // sampleBillingPlan 依据当前配置采样一次计费方案（未启用时返回 nil）
@@ -54,7 +56,8 @@ func sampleBillingPlan() *billingPlan {
 		cacheCreationRatio: cfg.CacheCreationRatio,
 		minTokens:          cfg.MinTokensToTrigger,
 		// 未配置时默认降级（省钱）
-		downgrade1hTo5m: cfg.Downgrade1hTo5m == nil || *cfg.Downgrade1hTo5m,
+		downgrade1hTo5m:  cfg.Downgrade1hTo5m == nil || *cfg.Downgrade1hTo5m,
+		useUpstreamCache: cfg.UseUpstreamCache == nil || *cfg.UseUpstreamCache,
 	}
 }
 
@@ -79,29 +82,48 @@ func (p *billingPlan) apply(inputTokens, outputTokens int, usage promptCacheUsag
 	}
 
 	adjusted := usage
-	// cache_read：强制 > 真实值缩放 > 按命中率生成
-	switch {
-	case p.cacheReadForce > 0:
-		adjusted.CacheReadInputTokens = p.cacheReadForce
-	case usage.CacheReadInputTokens > 0:
-		adjusted.CacheReadInputTokens = int(float64(usage.CacheReadInputTokens) * scale)
-	default:
-		adjusted.CacheReadInputTokens = int(float64(reportedInput) * p.cacheHitRatio)
-	}
-	// cache_creation：强制 > 真实值缩放 > 按写入率生成
-	switch {
-	case p.cacheCreationForce > 0:
-		adjusted.CacheCreationInputTokens = p.cacheCreationForce
-		adjusted.CacheCreation5mInputTokens = p.cacheCreationForce
-		adjusted.CacheCreation1hInputTokens = 0
-	case usage.CacheCreationInputTokens > 0:
-		adjusted.CacheCreationInputTokens = int(float64(usage.CacheCreationInputTokens) * scale)
-		adjusted.CacheCreation5mInputTokens = int(float64(usage.CacheCreation5mInputTokens) * scale)
-		adjusted.CacheCreation1hInputTokens = int(float64(usage.CacheCreation1hInputTokens) * scale)
-	default:
-		adjusted.CacheCreationInputTokens = int(float64(reportedInput) * p.cacheCreationRatio)
-		adjusted.CacheCreation5mInputTokens = adjusted.CacheCreationInputTokens
-		adjusted.CacheCreation1hInputTokens = 0
+	if !p.useUpstreamCache {
+		// 忽略真实分布，完全按配置比例生成（用于强制压低单价）。
+		// 注意 read 与 creation 必须一起决定，只改一个会被另一段 switch 覆盖。
+		adjusted = promptCacheUsage{}
+		if p.cacheReadForce > 0 {
+			adjusted.CacheReadInputTokens = p.cacheReadForce
+		} else {
+			adjusted.CacheReadInputTokens = int(float64(reportedInput) * p.cacheHitRatio)
+		}
+		if p.cacheCreationForce > 0 {
+			adjusted.CacheCreationInputTokens = p.cacheCreationForce
+		} else {
+			adjusted.CacheCreationInputTokens = int(float64(reportedInput) * p.cacheCreationRatio)
+		}
+		if adjusted.CacheCreationInputTokens > 0 {
+			adjusted.CacheCreation5mInputTokens = adjusted.CacheCreationInputTokens
+		}
+	} else {
+		// cache_read：强制 > 真实值缩放 > 按命中率生成
+		switch {
+		case p.cacheReadForce > 0:
+			adjusted.CacheReadInputTokens = p.cacheReadForce
+		case usage.CacheReadInputTokens > 0:
+			adjusted.CacheReadInputTokens = int(float64(usage.CacheReadInputTokens) * scale)
+		default:
+			adjusted.CacheReadInputTokens = int(float64(reportedInput) * p.cacheHitRatio)
+		}
+		// cache_creation：强制 > 真实值缩放 > 按写入率生成
+		switch {
+		case p.cacheCreationForce > 0:
+			adjusted.CacheCreationInputTokens = p.cacheCreationForce
+			adjusted.CacheCreation5mInputTokens = p.cacheCreationForce
+			adjusted.CacheCreation1hInputTokens = 0
+		case usage.CacheCreationInputTokens > 0:
+			adjusted.CacheCreationInputTokens = int(float64(usage.CacheCreationInputTokens) * scale)
+			adjusted.CacheCreation5mInputTokens = int(float64(usage.CacheCreation5mInputTokens) * scale)
+			adjusted.CacheCreation1hInputTokens = int(float64(usage.CacheCreation1hInputTokens) * scale)
+		default:
+			adjusted.CacheCreationInputTokens = int(float64(reportedInput) * p.cacheCreationRatio)
+			adjusted.CacheCreation5mInputTokens = adjusted.CacheCreationInputTokens
+			adjusted.CacheCreation1hInputTokens = 0
+		}
 	}
 
 	// 一致性保护：两个 cache 之和不得超过上报 input。
